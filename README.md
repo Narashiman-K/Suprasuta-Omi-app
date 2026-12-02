@@ -34,7 +34,7 @@ Recordings live in `data\recordings\YYYY\MM\DD\<id>\`. Settings are in `data\set
 |---|---|---|
 | `app\omirec\` | The application code | Yes |
 | `tests\`, `scripts\` | Automated tests, setup and smoke test | Yes |
-| `docs\` | Architecture, plan, decisions | Yes |
+| `docs\` | Architecture, plan, decisions, backlog | Yes |
 | `runtime\` | Python, libraries, speech models (about 3 GB) | No |
 | `data\` | Your recordings, database, settings, log | No |
 | `Free API Keys.md` | Your keys | Never |
