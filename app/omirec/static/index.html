@@ -58,6 +58,7 @@ button:hover,.btn:hover,input:hover,select:hover{border-color:rgb(var(--glow)/.7
 button:active{transform:translateY(1px)}
 button.mini{padding:2px 8px;font-size:12px;margin-left:6px}
 button.p{background:var(--blue);border-color:var(--blue);color:#fff}
+button.danger:hover{border-color:#dc2626;box-shadow:0 0 0 1px rgb(220 38 38/.4),0 4px 16px rgb(220 38 38/.35)}
 button:disabled{opacity:.45;pointer-events:none}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}.mute{color:var(--faint);font-size:12.5px}
 input,select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--ink);transition:box-shadow .15s,border-color .15s}
@@ -95,7 +96,7 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
  <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label><span id="msg" class="small"></span></div>
 </div></section>
 <section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner" id="whoN"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div></div></section>
-<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
+<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
 </div><div class="col">
 <div id="cw"></div>
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
@@ -172,7 +173,7 @@ async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.rec
  h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button>
  <span class="sep"></span><select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
  <input id="tgt" value="English" size="8"><button onclick="tr()">Translate</button></div>
- <div class="row"><a class="btn" href="/api/recordings/${id}/mp3/full">⬇ Download MP3 (full)</a>${r.files.includes('review-trimmed.mp3')?`<a class="btn" href="/api/recordings/${id}/mp3/trimmed">⬇ MP3 (silence removed)</a>`:''}<a class="btn" href="/files/${id}/original.ogg" download>⬇ Original (Opus)</a><button onclick="post('/api/recordings/${id}/open-folder')">📂 Open folder</button>
+ <div class="row"><a class="btn" href="/api/recordings/${id}/mp3/full">⬇ MP3 (clean)</a><a class="btn" href="/api/recordings/${id}/mp3/raw">⬇ MP3 (raw)</a>${r.files.includes('review-trimmed.mp3')?`<a class="btn" href="/api/recordings/${id}/mp3/trimmed">⬇ MP3 (silence removed)</a>`:''}<a class="btn" href="/files/${id}/original.ogg" download>⬇ Original (Opus)</a><button onclick="post('/api/recordings/${id}/open-folder')">📂 Open folder</button><button class="danger" onclick="delRec('${id}')">🗑 Delete</button>
  ${T?`<span class="sep"></span><button class="p" onclick="makeMom()">📝 Minutes of meeting</button><select id="momEng"><option value="gemini">Gemini (best)</option><option value="offline">Offline (private)</option></select><input id="momLang" value="English" size="8" title="Language of the minutes">`:''}</div>`;
  if(r.mom)h+=momHtml(r.mom.json,id);
  if(T){h+=T.note?`<div class="note">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
@@ -205,6 +206,9 @@ async function makeMom(){const r=await j('/api/recordings/'+cur),un=(r.speakers|
   const failed=(x.jobs||[]).find(jb=>jb.kind.startsWith('mom:')&&jb.status==='failed');
   if(done||failed||Date.now()-t0>30*60e3){clearInterval(iv);closeOv();if(failed&&!done)showOv('result','Could not write the minutes: '+(failed.error||''));openRec(rid)}},3000)}
 function seek(o,t){const f=$('#full'),m=$('#trim');if(f){f.currentTime=o;f.play()}else if(m){m.currentTime=t;m.play()}}
+async function delRec(id){if(!confirm('Delete this recording?\n\nIts folder (audio, transcript, minutes) goes to the Windows Recycle Bin, so you can still restore it from there.'))return;
+ await fetch('/api/recordings/'+id,{method:'DELETE'});cur=null;$('#detail').innerHTML='<h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Recording deleted.</p></div>';list()}
+async function delSilent(){if(!confirm('Move every recording with no speech to the Windows Recycle Bin?'))return;const r=await post('/api/recordings/delete-silent');showOv('result',`${r.deleted} silent recording(s) moved to the Recycle Bin.`);list()}
 async function proc(w){await post(`/api/recordings/${cur}/process`,{when:w});openRec(cur)}
 async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="note">Translation queued. Reopen the recording in a minute.</div>'}
 /* collapsible cards: click a card heading; state remembered, everything open by default */

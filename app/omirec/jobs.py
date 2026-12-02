@@ -69,6 +69,9 @@ class Worker(threading.Thread):
             m.update(info)
             write_meta(d, m)
             self.db.x("UPDATE recordings SET speech_s=?, status='ready' WHERE id=?", (info["speech_s"], rid))
+            if (d / "transcript.json").exists():  # re-made audio copies only; keep the transcript
+                self.db.set_status(rid, "transcribed")
+                return
             if info["speech_s"] < 0.5:  # nothing said: keep the audio, skip transcription
                 self.db.set_status(rid, "no speech")
                 return

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 
@@ -10,20 +11,29 @@ import numpy as np
 from . import config
 
 SR = 16000
+log = logging.getLogger("omirec.audio")
+# Clean-up chain for listening copies only (the original is never changed):
+# cut rumble below 70 Hz, neural speech denoise (RNNoise), remove steady hiss/hum, even out loudness.
+CLEAN = "highpass=f=70,arnndn=m=rnnoise-sh.rnnn:mix=0.85,afftdn=nf=-30,speechnorm=e=3:r=0.0005:l=1"
 
 
-def mp3_from_file(src: Path, dst: Path, bitrate="64k"):
+def _af(clean: bool) -> list[str]:
+    return ["-af", CLEAN] if clean and (config.MODELS / "rnnoise-sh.rnnn").exists() else []
+
+
+def mp3_from_file(src: Path, dst: Path, bitrate="64k", clean=False):
     tmp = dst.with_suffix(".part.mp3")
-    subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-i", str(src), "-ac", "1",
-                    "-codec:a", "libmp3lame", "-b:a", bitrate, str(tmp)], check=True)
+    subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-i", str(src), "-ac", "1", *_af(clean),
+                    "-codec:a", "libmp3lame", "-b:a", bitrate, str(tmp)], check=True, cwd=str(config.MODELS))
     tmp.replace(dst)
 
 
-def mp3_from_pcm(samples: np.ndarray, dst: Path, bitrate="64k"):
+def mp3_from_pcm(samples: np.ndarray, dst: Path, bitrate="64k", clean=False):
     tmp = dst.with_suffix(".part.mp3")
     pcm = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
     subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-f", "s16le", "-ar", str(SR), "-ac", "1",
-                    "-i", "-", "-codec:a", "libmp3lame", "-b:a", bitrate, str(tmp)], input=pcm, check=True)
+                    "-i", "-", *_af(clean), "-codec:a", "libmp3lame", "-b:a", bitrate, str(tmp)],
+                   input=pcm, check=True, cwd=str(config.MODELS))
     tmp.replace(dst)
 
 
@@ -117,17 +127,50 @@ def to_original(t: float, tmap: list[list[float]], edge: str = "start", snap: fl
     return tmap[-1][1] + tmap[-1][2]
 
 
+def clean_to_file(src: Path, dst: Path) -> bool:
+    """Noise-cleaned 16 kHz mono PCM written to a file (streams; fine for 8-hour recordings).
+    Returns False, and leaves nothing behind, if the clean-up fails for any reason."""
+    try:
+        p = subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-i", str(src), "-ac", "1", "-ar", str(SR),
+                            "-af", CLEAN, "-f", "s16le", str(dst)], cwd=str(config.MODELS),
+                           capture_output=True, timeout=3600)
+        if p.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+            return True
+        log.warning("noise clean-up failed (%s): %s", p.returncode, p.stderr[:300])
+    except Exception as e:
+        log.warning("noise clean-up failed: %s", e)
+    dst.unlink(missing_ok=True)
+    return False
+
+
 def prepare(rec_dir: Path, s: dict) -> dict:
-    """Review MP3s plus speech-only audio and its time map. Safe to re-run."""
+    """Review MP3s (noise-cleaned when enabled) plus speech-only audio and its time map. Safe to re-run.
+    The speech-only audio used for transcription always comes from the untouched original."""
     ogg = rec_dir / "original.ogg"
-    if s.get("keep_full_mp3", True):
-        mp3_from_file(ogg, rec_dir / "review-full.mp3", s.get("mp3_bitrate", "64k"))
+    br = s.get("mp3_bitrate", "64k")
     speech, tmap, orig_s = remove_silence(ogg, s)
     np.save(rec_dir / "speech-only.npy", (np.clip(speech, -1, 1) * 32767).astype("<i2"))
     (rec_dir / "speech-map.json").write_text(json.dumps(tmap), encoding="utf-8")
-    if len(speech):
-        mp3_from_pcm(speech, rec_dir / "review-trimmed.mp3", s.get("mp3_bitrate", "64k"))
-    return {"original_s": round(orig_s, 2), "speech_s": round(len(speech) / SR, 2), "speech_parts": len(tmap)}
+    clean = rec_dir / "clean.tmp.s16le"
+    cleaned = s.get("clean_audio", True) and (config.MODELS / "rnnoise-sh.rnnn").exists() and clean_to_file(ogg, clean)
+    try:
+        if cleaned:
+            pcm = np.memmap(clean, dtype="<i2", mode="r")
+            if s.get("keep_full_mp3", True):
+                mp3_from_pcm(np.asarray(pcm, dtype=np.float32) / 32768.0, rec_dir / "review-full.mp3", br)
+            parts = [np.asarray(pcm[int(o * SR):int((o + d) * SR)], dtype=np.float32) / 32768.0 for _t, o, d in tmap]
+            if parts:
+                mp3_from_pcm(np.concatenate(parts), rec_dir / "review-trimmed.mp3", br)
+            del pcm
+        else:
+            if s.get("keep_full_mp3", True):
+                mp3_from_file(ogg, rec_dir / "review-full.mp3", br)
+            if len(speech):
+                mp3_from_pcm(speech, rec_dir / "review-trimmed.mp3", br)
+    finally:
+        clean.unlink(missing_ok=True)
+    return {"original_s": round(orig_s, 2), "speech_s": round(len(speech) / SR, 2), "speech_parts": len(tmap),
+            "noise_cleaned": bool(cleaned)}
 
 
 def load_speech(rec_dir: Path) -> tuple[np.ndarray, list]:

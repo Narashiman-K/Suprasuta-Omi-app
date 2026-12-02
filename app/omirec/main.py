@@ -278,16 +278,44 @@ def build_api(app: App) -> FastAPI:
         """Download the recording as MP3: 'full' = the whole raw recording, 'trimmed' = silence removed."""
         from . import audio
         r = app.db.q("SELECT path, started FROM recordings WHERE id=?", (rid,))
-        if not r or kind not in ("full", "trimmed"):
+        if not r or kind not in ("full", "trimmed", "raw"):
             raise HTTPException(404)
         d = Path(r[0]["path"])
         f = d / f"review-{kind}.mp3"
+        if kind == "full" and not f.exists():  # no clean copy kept: give the raw recording instead
+            kind, f = "raw", d / "review-raw.mp3"
         if not f.exists():
             if kind == "trimmed":
                 raise HTTPException(404, "Silence-trimmed MP3 not made yet")
             audio.mp3_from_file(d / "original.ogg", f, app.settings.get("mp3_bitrate", "64k"))
-        name = f"Omi {r[0]['started'].replace('T', ' ').replace(':', '-')}{' (silence removed)' if kind == 'trimmed' else ''}.mp3"
+        tag = {"full": " (clean)", "trimmed": " (clean, silence removed)", "raw": " (raw, as recorded)"}[kind]
+        name = f"Omi {r[0]['started'].replace('T', ' ').replace(':', '-')}{tag}.mp3"
         return FileResponse(f, media_type="audio/mpeg", filename=name)
+
+    def _delete(rid: str):
+        from send2trash import send2trash
+        r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
+        if not r:
+            return False
+        p = Path(r[0]["path"])
+        if p.exists():
+            send2trash(str(p))  # Windows Recycle Bin: can be restored from there
+        for t in ("segments", "rec_speakers", "jobs"):
+            app.db.x(f"DELETE FROM {t} WHERE rec_id=?", (rid,))
+        app.db.x("DELETE FROM recordings WHERE id=?", (rid,))
+        log.info("recording %s moved to the Recycle Bin", rid)
+        return True
+
+    @api.delete("/api/recordings/{rid}")
+    def delete_recording(rid: str):
+        if not _delete(rid):
+            raise HTTPException(404)
+        return {"ok": True}
+
+    @api.post("/api/recordings/delete-silent")
+    def delete_silent():
+        ids = [x["id"] for x in app.db.q("SELECT id FROM recordings WHERE status='no speech'")]
+        return {"deleted": sum(_delete(i) for i in ids)}
 
     @api.post("/api/recordings/{rid}/open-folder")
     def open_folder(rid: str):
@@ -364,6 +392,9 @@ async def amain(no_browser=False):
 
 def main():
     config.ensure_dirs()
+    if os.name == "nt":  # never let a crashing helper (ffmpeg) pop up a Windows error dialog
+        import ctypes
+        ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
     # pythonw.exe (no console) has no stdout/stderr; give them somewhere to go
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w")

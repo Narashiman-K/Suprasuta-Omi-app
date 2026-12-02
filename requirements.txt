@@ -13,3 +13,4 @@ accelerate
 indic-transliteration
 pytest
 smpclient
+send2trash

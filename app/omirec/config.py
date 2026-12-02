@@ -31,7 +31,8 @@ DEFAULTS = {
     "rollover_minutes": 60,
     "default_processing": "overnight",   # "now" or "overnight"
     "overnight_hour": 1,                  # 01:00 local time
-    "keep_full_mp3": True,                # early stage: keep both MP3s
+    "keep_full_mp3": True,
+    "clean_audio": True,                  # noise removal on the MP3 listening copies (original untouched)                # early stage: keep both MP3s
     "mp3_bitrate": "64k",
     "vad_threshold": 0.5,
     "min_silence_s": 1.0,

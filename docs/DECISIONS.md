@@ -42,6 +42,8 @@ Last updated: 2 December 2026
 | 33 | Firmware | Latest version comes from Omi's official update service (respects their rollout; on 2 Dec 2026: 3.0.21 for this pendant, not 3.0.24 which is limited). Packages that also replace the Bluetooth radio firmware are refused in this app and go through the official Omi app, because a failed radio update could leave the pendant unable to connect. Single-image updates install via MCUmgr in test-then-confirm mode. |
 | 34 | Pendant tested | Omi CV 1, hardware 5.0, firmware 3.0.17, codec 21 (Opus 20 ms). Live capture verified: 0 lost packets, transcript accurate. |
 | 35 | Release naming | N-<MM>-<YYYY>-<major>.<minor>, e.g. N-12-2026-1.2; next minor N-<month>-<year>-1.3, majors 2.0, 3.0. N is the logo; month/year of release, two-digit month. A plain numeric version (1.2.0) is kept inside the app for app stores. Git tags use the release name. |
+| 36 | Deleting | Delete moves the whole recording folder to the Windows Recycle Bin (restorable); "🗑 silent" clears every no-speech recording at once. |
+| 37 | Noise removal | On by default for the MP3 listening copies: high-pass 70 Hz, RNNoise speech denoise, FFT hiss/hum removal, speech loudness levelling (ffmpeg). Measured on a real recording: noise floor -38 dB to -57.5 dB. The original and the audio used for transcription stay untouched (denoising can hurt recognition accuracy). "MP3 (raw)" gives the uncleaned recording. If cleaning fails, the app falls back to plain MP3s and never shows a crash dialog. |
 
 ## Open questions
 
