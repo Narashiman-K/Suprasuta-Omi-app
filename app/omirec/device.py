@@ -116,6 +116,12 @@ class DeviceManager:
                    and self.s.get("auto_connect", True)):
                 await asyncio.sleep(1)
                 self._maybe_rollover()
+                tick = getattr(self, "_tick", 0) + 1
+                self._tick = tick
+                if tick % 30 == 0:  # battery every 30 s (notifications are not sent by all firmware)
+                    b = await self._read(P.BATTERY_LEVEL)
+                    if b:
+                        self._set(battery=b[0])
         self.client = None
 
     async def release_for_update(self):

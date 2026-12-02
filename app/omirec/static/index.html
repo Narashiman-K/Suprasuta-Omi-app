@@ -18,6 +18,9 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .fwh{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12.5px}
 .fwh .ok{color:var(--ok);font-weight:600}.fwh .up{color:var(--accent);font-weight:600}
 #cw:empty{display:none}
+.pctl{display:inline-flex;align-items:center;gap:6px;margin-left:10px;text-transform:none}
+.vol{width:80px;accent-color:var(--accent);padding:0;border:0;background:none}.vol:hover{box-shadow:none}
+.rrow{display:flex;gap:8px;align-items:center;justify-content:space-between}.ract{display:flex;gap:6px;flex:none}
 .vsep{width:1px;height:18px;background:var(--line)}
 .dlg{position:fixed;inset:0;z-index:40;display:none;place-items:center;background:rgb(10 12 20/.55);backdrop-filter:blur(3px)}
 .dlg.show{display:grid}.dbox{width:min(680px,94vw);max-height:88vh;overflow:auto}
@@ -102,8 +105,8 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
  <button id="connBtn" onclick="toggleConn()">Disconnect (use phone)</button><button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
  <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label><span id="msg" class="small"></span></div>
 </div></section>
-<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner" id="whoN"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div></div></section>
-<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
+<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div></div></section>
+<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
 </div><div class="col">
 <div id="cw"></div>
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
@@ -203,11 +206,23 @@ async function fwCheck(){showOv('check','Checking for firmware updates','Asking 
  if(err)showOv('result',err);else if(k&&k.update_available&&k.installable===false)showOv('result',`Firmware ${k.latest} is available. ${k.reason}`);else if(k&&!k.update_available)showOv('result',`Your pendant is up to date (firmware ${k.current}).`);status()}
 async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
  showOv('fw','Updating pendant firmware. Do not close this window.','Starting',0);try{await post('/api/firmware/update')}catch(e){showOv('result',e.message)}}
-async function list(){let r=await j('/api/recordings');if(!r.length)return;$('#hideEmpty').checked=!!localStorage.hideEmpty;
+async function list(){let r=await j('/api/recordings');if(!r.length)return;if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
  if(localStorage.hideEmpty)r=r.filter(x=>x.speech_s==null||x.speech_s>0.5||x.id===cur);
- $('#list').innerHTML=r.map(x=>`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br><span class="mute">${hms(x.duration_s)} recorded${x.speech_s!=null?' · '+hms(x.speech_s)+' speech':''} · ${esc(x.status)}</span></div>`).join('');
- const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1})">▶ Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
-let player=new Audio();function hear(rid,a,b){player.src=`/files/${rid}/review-trimmed.mp3#t=${a},${b}`;player.play()}
+ $('#list').innerHTML=r.map(x=>`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><div><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br>
+ <span class="mute">🗣 ${x.speech_s!=null?hms(x.speech_s)+' speech':'…'} <span class="small">(of ${hms(x.duration_s)})</span> · ${esc(x.status)}</span></div>
+ <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete">🗑</button></span></div></div>`).join('');
+ const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
+/* one shared player: play/pause toggles, stop, volume (remembered) */
+let player=new Audio(),pKey=null;player.volume=+(localStorage.vol||1);
+document.querySelectorAll('.vol').forEach(v=>v.value=player.volume);
+function pIcon(k){return pKey===k&&!player.paused?'⏸':'▶'}
+function pRefresh(){document.querySelectorAll('.pb').forEach(b=>{const k=b.dataset.k,on=pKey===k&&!player.paused;b.innerHTML=b.innerHTML.replace(/^[▶⏸]/,on?'⏸':'▶')})}
+['play','pause','ended'].forEach(e=>player.addEventListener(e,pRefresh));
+function setVol(v){player.volume=+v;localStorage.vol=v;document.querySelectorAll('.vol').forEach(x=>x.value=v)}
+function stopP(){player.pause();if(pKey)player.currentTime=0;pKey=null;pRefresh()}
+function toggle(k,src){if(pKey===k){player.paused?player.play():player.pause();return}pKey=k;player.src=src;player.play()}
+function hear(rid,a,b,label){toggle(`who:${rid}:${label}`,`/files/${rid}/review-trimmed.mp3#t=${a},${b}`)}
+function playRec(id){toggle('rec:'+id,`/files/${id}/review-trimmed.mp3`)}
 async function nameIt(rid,label,name){if(!name.trim())return;await post(`/api/recordings/${rid}/name`,{label,name});list();if(cur===rid)openRec(rid)}
 async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.recording,T=r.transcript;
  let h=`<h2 class="hd"><b>♪</b>${esc(R.started.replace('T',' '))} · ${esc(R.source)}<span class="corner">${esc(R.status)}${R.note?'<br>'+esc(R.note):''}</span><i class="chev">▾</i></h2><div class="body">`;
