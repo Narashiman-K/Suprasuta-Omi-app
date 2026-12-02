@@ -412,6 +412,11 @@ def build_api(app: App) -> FastAPI:
         app.db.enqueue(rid, f"mom:{eng}:{lang}", datetime.now())
         return {"ok": True}
 
+    @api.post("/api/recordings/{rid}/voices")
+    def recheck_voices(rid: str):
+        app.db.enqueue(rid, "voices", datetime.now())
+        return {"ok": True}
+
     @api.post("/api/recordings/{rid}/translate")
     def translate(rid: str, t: Target):
         app.db.enqueue(rid, f"translate:{t.target}", datetime.now())

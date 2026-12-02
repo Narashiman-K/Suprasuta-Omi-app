@@ -348,7 +348,7 @@ def process(db, rid: str, rec_dir: Path, s: dict, keys: dict, progress=lambda m:
     return {"segments": len(segs), "cloud_checked": len(cloud_idx), "note": note}
 
 
-MERGE_SAME = 0.65   # two voices in one recording this similar are the same person
+MERGE_SAME = 0.80   # only near-identical voices in one recording are merged (different people can score ~0.7)
 MIN_ASK_S = 3.0     # voices with less speech than this are not put in "Who is this?"
 
 
