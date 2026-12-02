@@ -15,7 +15,10 @@ header{display:flex;gap:14px;align-items:center;padding:10px 22px;background:var
 header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .pill{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border-radius:999px;background:color-mix(in oklab,var(--st) 14%,transparent);color:var(--st);font-weight:600;font-size:13px;--st:#888}
 .pill i{width:9px;height:9px;border-radius:50%;background:var(--st)}
-.work{color:var(--faint);font-size:12.5px;margin-left:auto}
+.fwh{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12.5px}
+.fwh .ok{color:var(--ok);font-weight:600}.fwh .up{color:var(--accent);font-weight:600}
+#cw:empty{display:none}
+.work{display:block;text-align:right;color:var(--faint);font-size:12px;margin-top:10px;min-height:16px}
 main{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:18px;padding:18px 22px;align-items:start}
 @media(max-width:900px){main{grid-template-columns:1fr}}
 .col{display:flex;flex-direction:column;gap:18px}
@@ -62,7 +65,7 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--accent));transition:width .4s}
 #ovPct{font-size:22px;font-weight:700;color:var(--accent)}
 </style></head><body>
-<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="work" id="work"></span></header>
+<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="fwh" id="fwHead"><span id="fw">Firmware</span><button class="mini" onclick="fwCheck()">Check for update</button><button id="fwBtn" class="mini p" style="display:none" onclick="fwUpdate()">Update firmware</button></span></header>
 <main><div class="col">
 <section class="card c-pendant lit"><h2><b>◉</b>Pendant</h2>
  <div id="dev" class="mute">Loading…</div>
@@ -72,13 +75,11 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
  <div class="row"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label>
  <button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
  <div id="msg" class="mute"></div></section>
-<section class="card c-fw lit"><h2><b>⟳</b>Firmware</h2><div id="fw" class="mute">Connect the pendant, then check.</div>
- <div class="row"><button onclick="fwCheck()">Check for update</button><button id="fwBtn" class="p" style="display:none" onclick="fwUpdate()">Update firmware</button></div></section>
 <section class="card c-who lit"><h2><b>?</b>Who is this?</h2><div id="unknown" class="mute">No unnamed voices.</div></section>
 <section class="card c-list lit"><h2><b>≡</b>Recordings</h2><div id="list" class="mute">None yet.</div></section>
 </div><div class="col">
 <div id="cw"></div>
-<section class="card c-detail lit" id="detail"><h2><b>♪</b>Recording</h2><p class="mute">Choose a recording on the left.</p></section>
+<section class="card c-detail lit"><div id="detail"><h2><b>♪</b>Recording</h2><p class="mute">Choose a recording on the left.</p></div><span class="work" id="work"></span></section>
 </div></main>
 <div id="ov" role="alertdialog" aria-live="assertive"><div class="box">
  <img id="ovImg" src="/static/loader-light.svg" alt="Working">
@@ -115,9 +116,11 @@ async function status(){try{st=await j('/api/status');}catch(e){return}
  $('#work').textContent=st.worker||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
  $('#cw').innerHTML=st.cloud_warning?`<div class="note">${esc(st.cloud_warning)}</div>`:'';
  const f=st.firmware,k=f.check;
- if(k){if(!k.update_available){$('#fw').innerHTML=`<div class="note okn">Up to date (${esc(k.current)}).</div>`;$('#fwBtn').style.display='none'}
-  else if(k.installable===false){$('#fw').innerHTML=`Update available: <b>${esc(k.current)} → ${esc(k.latest)}</b><div class="note">${esc(k.reason)}</div>`;$('#fwBtn').style.display='none'}
-  else{$('#fw').innerHTML=`Update available: <b>${esc(k.current)} → ${esc(k.latest)}</b>`;$('#fwBtn').style.display=f.busy?'none':''}}
+ const fv=st.info.firmware;
+ if(k){if(!k.update_available){$('#fw').innerHTML=`Firmware ${esc(k.current)} <span class="ok">✓ up to date</span>`;$('#fwBtn').style.display='none'}
+  else if(k.installable===false){$('#fw').innerHTML=`Firmware ${esc(k.current)} · <span class="up" title="${esc(k.reason)}">${esc(k.latest)} available ⓘ</span>`;$('#fwBtn').style.display='none'}
+  else{$('#fw').innerHTML=`Firmware ${esc(k.current)} · <span class="up">${esc(k.latest)} available</span>`;$('#fwBtn').style.display=f.busy?'none':''}}
+ else $('#fw').textContent=fv?`Firmware ${fv}`:'Firmware';
  if(f.busy)showOv('fw','Updating pendant firmware. Do not close this window.',f.status+' · keep the pendant next to the laptop',f.pct??0);
  else if(d.syncing)showOv('sync','Copying recordings from the pendant',d.sync_progress||'Keep the pendant close',d.sync_pct??0);
  else if(ovMode==='fw'||ovMode==='sync')closeOv();
@@ -132,7 +135,8 @@ async function toggleConn(){const on=!st.settings.auto_connect;if(!on&&!confirm(
  await post('/api/device/connect/'+(on?'on':'off'));status()}
 async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
 async function sync(){showOv('sync','Copying recordings from the pendant','Starting',0);const r=await post('/api/sync').catch(e=>({message:e.message}));closeOv();showOv('result',r.message)}
-async function fwCheck(){showOv('check','Checking for firmware updates','Asking Omi\'s official update service');try{await post('/api/firmware/check')}catch(e){$('#fw').innerHTML=`<div class="note">${esc(e.message)}</div>`}closeOv();status()}
+async function fwCheck(){showOv('check','Checking for firmware updates','Asking Omi\'s official update service');let k=null,err=null;try{k=await post('/api/firmware/check')}catch(e){err=e.message}closeOv();
+ if(err)showOv('result',err);else if(k&&k.update_available&&k.installable===false)showOv('result',`Firmware ${k.latest} is available. ${k.reason}`);else if(k&&!k.update_available)showOv('result',`Your pendant is up to date (firmware ${k.current}).`);status()}
 async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
  showOv('fw','Updating pendant firmware. Do not close this window.','Starting',0);try{await post('/api/firmware/update')}catch(e){showOv('result',e.message)}}
 async function list(){const r=await j('/api/recordings');if(!r.length)return;
