@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en-GB"><head><meta charset="utf-8"><title>Suprasūtā Omi Recorder</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#e4e4e0;--acc:#2563eb;--red:#dc2626;--amb:#d97706}
+@media(prefers-color-scheme:dark){:root{--bg:#141416;--card:#1d1d20;--ink:#ececef;--mute:#9a9aa2;--line:#2e2e33}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0}
+h1{font-size:16px;margin:0 12px 0 0}.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:#888;margin-right:6px}
+main{display:grid;grid-template-columns:340px 1fr;gap:16px;padding:16px 20px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:0 0 10px}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;cursor:pointer}
+button.p{background:var(--acc);color:#fff;border-color:var(--acc)}button:disabled{opacity:.5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.mute{color:var(--mute);font-size:12px}
+.rec{padding:8px;border-radius:7px;cursor:pointer;border:1px solid transparent}.rec:hover,.rec.on{border-color:var(--line);background:var(--bg)}
+.seg{display:grid;grid-template-columns:70px 120px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer}
+.seg .who{font-weight:600}.low{border-left:3px solid var(--amb);padding-left:6px}.tr{color:var(--mute);font-style:italic}
+audio{width:100%;margin:4px 0}input,select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+.warn{background:#fff4e5;color:#7a4a00;border:1px solid #f3c27a;border-radius:8px;padding:8px;margin-bottom:10px}
+</style></head><body>
+<header><h1>Suprasūtā Omi Recorder</h1><span id="hdr"><span class="dot"></span>…</span><span class="mute" id="work"></span></header>
+<main><div>
+<section><h2>Pendant</h2>
+ <div id="dev" class="mute">Loading…</div>
+ <div class="row"><button onclick="scan()">Find pendant</button><span id="found"></span></div>
+ <div class="row"><button class="p" id="liveBtn" onclick="toggleLive()">Start recording</button><button onclick="sync()">Sync pendant storage</button></div>
+ <div id="msg" class="mute"></div></section>
+<section><h2>Who is this?</h2><div id="unknown" class="mute">No unnamed voices.</div></section>
+<section><h2>Recordings</h2><div id="list" class="mute">None yet.</div></section>
+</div><div>
+<div id="cw"></div>
+<section id="detail"><h2>Recording</h2><p class="mute">Choose a recording on the left.</p></section>
+</div></main>
+<script>
+const $=s=>document.querySelector(s);let cur=null,view=localStorage.view||'native',st={};
+const j=(u,o)=>fetch(u,o).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
+const post=(u,b)=>j(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
+const esc=s=>(s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const hms=t=>{t=Math.max(0,t|0);return [t/3600|0,(t/60|0)%60,t%60].map(x=>String(x).padStart(2,'0')).join(':')};
+async function status(){try{st=await j('/api/status');}catch(e){return}
+ const d=st.device,c=d.recording?'var(--red)':d.syncing?'var(--amb)':d.connection==='connected'?'var(--acc)':'#888';
+ $('#hdr').innerHTML=`<span class="dot" style="background:${c}"></span>${d.recording?'Recording':d.syncing?'Syncing':d.connection}${d.battery!=null?' · battery '+d.battery+'%':''}`;
+ $('#dev').innerHTML=st.address?`Pendant ${esc(st.address)}<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'No pendant chosen yet. Click "Find pendant".';
+ $('#msg').textContent=(d.sync_progress||'')+' '+(d.message||'');$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
+ $('#work').textContent=st.worker||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
+ $('#cw').innerHTML=st.cloud_warning?`<div class="warn">${esc(st.cloud_warning)}</div>`:'';}
+async function scan(){$('#found').textContent='Searching…';const r=await post('/api/device/scan');
+ $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found. Close the official app or switch off phone Bluetooth.';}
+async function use(a){await post('/api/device/use',{address:a});$('#found').textContent='Saved. Connecting…';}
+async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
+async function sync(){$('#msg').textContent='Syncing…';const r=await post('/api/sync');$('#msg').textContent=r.message}
+async function list(){const r=await j('/api/recordings');if(!r.length)return;
+ $('#list').innerHTML=r.map(x=>`<div class="rec ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br><span class="mute">${hms(x.duration_s)} recorded${x.speech_s!=null?' · '+hms(x.speech_s)+' speech':''} · ${esc(x.status)}</span></div>`).join('');
+ const u=await j('/api/unknown-voices');$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1})">▶ Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Name" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.';}
+let player=new Audio();function hear(rid,a,b){player.src=`/files/${rid}/review-trimmed.mp3#t=${a},${b}`;player.play()}
+async function nameIt(rid,label,name){if(!name.trim())return;await post(`/api/recordings/${rid}/name`,{label,name});list();if(cur===rid)openRec(rid)}
+async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.recording,T=r.transcript;
+ let h=`<h2>${esc(R.started.replace('T',' '))} · ${esc(R.source)}</h2><div class="mute">Status: ${esc(R.status)} ${R.note?'· '+esc(R.note):''}</div>`;
+ if(r.files.includes('review-full.mp3'))h+=`<div class="mute">Full recording</div><audio id="full" controls preload="none" src="/files/${id}/review-full.mp3"></audio>`;
+ if(r.files.includes('review-trimmed.mp3'))h+=`<div class="mute">Silence removed</div><audio id="trim" controls preload="none" src="/files/${id}/review-trimmed.mp3"></audio>`;
+ h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button>
+ <select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
+ <input id="tgt" value="English" size="9"><button onclick="tr()">Translate</button><a class="mute" href="/files/${id}/original.ogg" download>Original audio</a></div>`;
+ if(T){h+=T.note?`<div class="warn">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
+  const tx=view==='roman'?s.roman:view==='both'&&s.roman!==s.text?s.text+'<br><span class="mute">'+esc(s.roman)+'</span>':esc(s.text);
+  return `<div class="seg ${low?'low':''}" onclick="seek(${s.o0},${s.t0})"><span class="mute">${hms(s.o0)}</span><span class="who">${esc(s.label)}</span><span>${view==='roman'?esc(tx):tx}${s.translation&&s.translation!==s.text?'<div class="tr">'+esc(s.translation)+'</div>':''}<div class="mute">${esc(s.lang)} · ${esc(s.engine)}${s.confidence!=null?' · '+Math.round(s.confidence*100)+'%':''}</div></span></div>`}).join('');}
+ else h+='<p class="mute">Not transcribed yet.</p>';
+ $('#detail').innerHTML=h;$('#view').value=view;list();}
+function seek(o,t){const f=$('#full'),m=$('#trim');if(f){f.currentTime=o;f.play()}else if(m){m.currentTime=t;m.play()}}
+async function proc(w){await post(`/api/recordings/${cur}/process`,{when:w});openRec(cur)}
+async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="warn">Translation queued. Reopen the recording in a minute.</div>'}
+status();list();setInterval(status,2000);setInterval(list,15000);
+</script></body></html>

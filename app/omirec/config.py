@@ -1,0 +1,96 @@
+"""Paths, settings and API keys. Everything lives inside the project folder on D:."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNTIME = ROOT / "runtime"
+MODELS = RUNTIME / "models"
+DATA = ROOT / "data"
+RECORDINGS = DATA / "recordings"
+DB_PATH = DATA / "omirec.sqlite3"
+SETTINGS_PATH = DATA / "settings.json"
+LOG_PATH = DATA / "omirec.log"
+KEYS_MD = ROOT / "Free API Keys.md"
+SECRETS_JSON = ROOT / "secrets.local.json"
+
+os.environ.setdefault("HF_HOME", str(RUNTIME / "cache" / "hf"))
+os.environ.setdefault("TMP", str(RUNTIME / "tmp"))
+os.environ.setdefault("TEMP", str(RUNTIME / "tmp"))
+
+DEFAULTS = {
+    "device_address": None,
+    "auto_connect": True,
+    "auto_sync": True,
+    "live_capture": True,
+    "rollover_minutes": 60,
+    "default_processing": "overnight",   # "now" or "overnight"
+    "overnight_hour": 1,                  # 01:00 local time
+    "keep_full_mp3": True,                # early stage: keep both MP3s
+    "mp3_bitrate": "64k",
+    "vad_threshold": 0.5,
+    "min_silence_s": 1.0,
+    "speech_pad_s": 0.25,
+    "diarization_threshold": 0.5,
+    "voiceprint_match": 0.62,
+    "asr_model": "openai/whisper-large-v3-turbo",
+    "low_confidence": 0.60,
+    "cloud_fallback": True,
+    "gemini_models": ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-latest"],
+    "ollama_url": "http://127.0.0.1:11434",
+    "translate_model": "translategemma:12b",
+    "translate_target": "English",
+    "port": 8765,
+}
+
+
+def ensure_dirs():
+    for p in (DATA, RECORDINGS, RUNTIME / "tmp"):
+        p.mkdir(parents=True, exist_ok=True)
+
+
+def load_settings() -> dict:
+    ensure_dirs()
+    s = dict(DEFAULTS)
+    if SETTINGS_PATH.exists():
+        s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+    return s
+
+
+def save_settings(s: dict):
+    ensure_dirs()
+    tmp = SETTINGS_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(s, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_PATH)
+
+
+def load_keys() -> dict[str, list[str]]:
+    """Reads secrets.local.json if present, otherwise picks keys out of 'Free API Keys.md'.
+
+    Neither file is ever committed (see .gitignore). Keys are never logged.
+    """
+    if SECRETS_JSON.exists():
+        return json.loads(SECRETS_JSON.read_text(encoding="utf-8"))
+    keys: dict[str, list[str]] = {"gemini": [], "groq": [], "huggingface": []}
+    if KEYS_MD.exists():
+        text = KEYS_MD.read_text(encoding="utf-8", errors="ignore")
+        for pat, name in ((r"AIzaSy[\w-]{20,}", "gemini"), (r"AQ\.[\w.-]{20,}", "gemini"),
+                          (r"gsk_\w{20,}", "groq"), (r"hf_\w{20,}", "huggingface")):
+            for k in re.findall(pat, text):
+                if k not in keys[name]:
+                    keys[name].append(k)
+    return keys
+
+
+def ffmpeg_path() -> str:
+    local = RUNTIME / "bin" / "ffmpeg.exe"
+    if local.exists():
+        return str(local)
+    found = shutil.which("ffmpeg")
+    if not found:
+        raise RuntimeError("ffmpeg not found. Run scripts\\setup.ps1")
+    return found

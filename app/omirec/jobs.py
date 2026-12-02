@@ -1,0 +1,90 @@
+"""Background job queue: 'prepare' (MP3 + silence removal) runs at once,
+'transcribe' runs now or overnight. Jobs survive restarts (stored in SQLite)."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from . import audio, speech
+from .archive import read_meta, write_meta
+
+log = logging.getLogger("omirec.jobs")
+
+
+def next_overnight(hour: int) -> datetime:
+    now = datetime.now()
+    t = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return t if t > now else t + timedelta(days=1)
+
+
+class Worker(threading.Thread):
+    def __init__(self, db, settings_ref, keys, on_state):
+        super().__init__(daemon=True)
+        self.db, self.sref, self.keys, self.on_state = db, settings_ref, keys, on_state
+        self.status = ""
+        self.cloud_warning = ""
+        self.stop = False
+
+    def _progress(self, msg):
+        self.status = msg
+        self.on_state()
+
+    def run(self):
+        # jobs interrupted by a crash or shutdown go back in the queue
+        self.db.x("UPDATE jobs SET status='queued' WHERE status='running'")
+        idle_since = time.time()
+        while not self.stop:
+            jobs = self.db.due_jobs()
+            if not jobs:
+                if time.time() - idle_since > 600:
+                    speech.unload_models()  # free memory when idle
+                time.sleep(5)
+                continue
+            idle_since = time.time()
+            j = jobs[0]
+            self.db.x("UPDATE jobs SET status='running' WHERE id=?", (j["id"],))
+            rec = self.db.q("SELECT * FROM recordings WHERE id=?", (j["rec_id"],))
+            try:
+                if not rec:
+                    raise KeyError("recording missing")
+                self._run(j, rec[0])
+                self.db.job_done(j["id"], "done")
+            except Exception as e:
+                log.exception("job %s failed", j["id"])
+                self.db.job_done(j["id"], "failed", str(e)[:500])
+                self.db.set_status(j["rec_id"], "error", str(e)[:300])
+                if j["attempts"] < 2:  # retry later
+                    self.db.enqueue(j["rec_id"], j["kind"], datetime.now() + timedelta(minutes=10))
+            self._progress("")
+
+    def _run(self, j, rec):
+        s, d, rid = self.sref(), Path(rec["path"]), rec["id"]
+        if j["kind"] == "prepare":
+            self._progress(f"{rid}: making MP3s and removing silence")
+            info = audio.prepare(d, s)
+            m = read_meta(d)
+            m.update(info)
+            write_meta(d, m)
+            self.db.x("UPDATE recordings SET speech_s=?, status='ready' WHERE id=?", (info["speech_s"], rid))
+            when = datetime.now() if s.get("default_processing") == "now" else next_overnight(s.get("overnight_hour", 1))
+            self.db.enqueue(rid, "transcribe", when)
+            self.db.set_status(rid, "queued for transcription")
+        elif j["kind"] in ("transcribe", "cloud"):
+            self.db.set_status(rid, "transcribing")
+            r = speech.process(self.db, rid, d, s, self.keys, lambda m: self._progress(f"{rid}: {m}"),
+                               force_cloud=j["kind"] == "cloud")
+            self.cloud_warning = r.get("note", "")
+            self.db.set_status(rid, "transcribed", r.get("note") or None)
+        elif j["kind"].startswith("translate:"):
+            target = j["kind"].split(":", 1)[1]
+            segs = self.db.q("SELECT id,text,lang FROM segments WHERE rec_id=?", (rid,))
+            for n, sg in enumerate(segs, 1):
+                self._progress(f"{rid}: translating {n}/{len(segs)}")
+                if sg["text"] and not (target.lower() == "english" and sg["lang"] == "en"):
+                    t = speech.translate(sg["text"], target, s)
+                else:
+                    t = sg["text"]
+                self.db.x("UPDATE segments SET translation=? WHERE id=?", (t, sg["id"]))

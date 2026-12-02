@@ -1,0 +1,11 @@
+# secrets: never commit
+Free API Keys.md
+secrets.local.json
+*.key
+.env
+# local data and runtime (all on D:, not in git)
+data/
+runtime/
+__pycache__/
+*.pyc
+.pytest_cache/

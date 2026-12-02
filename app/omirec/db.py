@@ -1,0 +1,95 @@
+"""SQLite store for recordings, transcript segments, speakers, voiceprints and jobs."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime
+
+import numpy as np
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recordings(
+  id TEXT PRIMARY KEY, path TEXT, source TEXT, started TEXT, duration_s REAL,
+  speech_s REAL, status TEXT, verified INTEGER DEFAULT 0, note TEXT);
+CREATE TABLE IF NOT EXISTS segments(
+  id INTEGER PRIMARY KEY, rec_id TEXT, t0 REAL, t1 REAL, o0 REAL, o1 REAL,
+  label TEXT, text TEXT, lang TEXT, confidence REAL, engine TEXT, translation TEXT);
+CREATE TABLE IF NOT EXISTS speakers(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS voiceprints(speaker_id INTEGER, emb BLOB, n INTEGER);
+CREATE TABLE IF NOT EXISTS rec_speakers(
+  rec_id TEXT, label TEXT, speaker_id INTEGER, score REAL, sample_t0 REAL, sample_t1 REAL, emb BLOB,
+  PRIMARY KEY(rec_id, label));
+CREATE TABLE IF NOT EXISTS jobs(
+  id INTEGER PRIMARY KEY, rec_id TEXT, kind TEXT, status TEXT, run_after TEXT,
+  attempts INTEGER DEFAULT 0, error TEXT, updated TEXT);
+CREATE TABLE IF NOT EXISTS key_usage(provider TEXT, key_tail TEXT, day TEXT, calls INTEGER, exhausted INTEGER,
+  PRIMARY KEY(provider, key_tail, day));
+"""
+
+
+class DB:
+    def __init__(self, path=None):
+        config.ensure_dirs()
+        self.lock = threading.RLock()
+        self.c = sqlite3.connect(str(path or config.DB_PATH), check_same_thread=False)
+        self.c.row_factory = sqlite3.Row
+        self.c.execute("PRAGMA journal_mode=WAL")
+        self.c.executescript(SCHEMA)
+
+    def q(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.c.execute(sql, args).fetchall()]
+
+    def x(self, sql, args=()):
+        with self.lock:
+            cur = self.c.execute(sql, args)
+            self.c.commit()
+            return cur.lastrowid
+
+    # recordings
+    def add_recording(self, meta: dict, path: str, status="captured"):
+        self.x("INSERT OR REPLACE INTO recordings(id,path,source,started,duration_s,status) VALUES(?,?,?,?,?,?)",
+               (meta["id"], path, meta["source"], meta["started"], meta["duration_s"], status))
+
+    def set_status(self, rid, status, note=None):
+        self.x("UPDATE recordings SET status=?, note=COALESCE(?,note) WHERE id=?", (status, note, rid))
+
+    # jobs
+    def enqueue(self, rid, kind, run_after: datetime):
+        self.x("DELETE FROM jobs WHERE rec_id=? AND kind=? AND status='queued'", (rid, kind))
+        self.x("INSERT INTO jobs(rec_id,kind,status,run_after,updated) VALUES(?,?,?,?,?)",
+               (rid, kind, "queued", run_after.isoformat(), datetime.now().isoformat()))
+
+    def due_jobs(self):
+        return self.q("SELECT * FROM jobs WHERE status='queued' AND run_after<=? ORDER BY id",
+                      (datetime.now().isoformat(),))
+
+    def job_done(self, jid, status, error=None):
+        self.x("UPDATE jobs SET status=?, error=?, attempts=attempts+1, updated=? WHERE id=?",
+               (status, error, datetime.now().isoformat(), jid))
+
+    # speakers
+    def speaker_id(self, name: str) -> int:
+        r = self.q("SELECT id FROM speakers WHERE name=?", (name,))
+        return r[0]["id"] if r else self.x("INSERT INTO speakers(name) VALUES(?)", (name,))
+
+    def voiceprints(self):
+        rows = self.q("SELECT v.speaker_id, v.emb, v.n, s.name FROM voiceprints v JOIN speakers s ON s.id=v.speaker_id")
+        return [(r["speaker_id"], r["name"], np.frombuffer(r["emb"], dtype=np.float32), r["n"]) for r in rows]
+
+    def add_voiceprint(self, sid: int, emb: np.ndarray):
+        emb = (emb / (np.linalg.norm(emb) + 1e-9)).astype(np.float32)
+        r = self.q("SELECT emb, n FROM voiceprints WHERE speaker_id=?", (sid,))
+        if r:
+            old, n = np.frombuffer(r[0]["emb"], dtype=np.float32), r[0]["n"]
+            new = (old * n + emb) / (n + 1)
+            new /= np.linalg.norm(new) + 1e-9
+            self.x("UPDATE voiceprints SET emb=?, n=? WHERE speaker_id=?", (new.astype(np.float32).tobytes(), n + 1, sid))
+        else:
+            self.x("INSERT INTO voiceprints(speaker_id,emb,n) VALUES(?,?,1)", (sid, emb.tobytes()))
+
+    def to_json(self, rows):
+        return json.loads(json.dumps(rows, default=str))

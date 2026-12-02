@@ -1,0 +1,14 @@
+# Windows on ARM64, Python 3.12. torch comes from https://download.pytorch.org/whl/cpu (see scripts/setup.ps1)
+bleak
+fastapi
+uvicorn[standard]
+pystray
+pillow
+numpy
+httpx
+onnxruntime
+sherpa-onnx
+transformers
+accelerate
+indic-transliteration
+pytest
