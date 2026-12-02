@@ -9,3 +9,6 @@ runtime/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# the web version has its own repository
+web/
