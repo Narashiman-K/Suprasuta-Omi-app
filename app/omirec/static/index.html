@@ -18,6 +18,13 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .fwh{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12.5px}
 .fwh .ok{color:var(--ok);font-weight:600}.fwh .up{color:var(--accent);font-weight:600}
 #cw:empty{display:none}
+.vsep{width:1px;height:18px;background:var(--line)}
+.dlg{position:fixed;inset:0;z-index:40;display:none;place-items:center;background:rgb(10 12 20/.55);backdrop-filter:blur(3px)}
+.dlg.show{display:grid}.dbox{width:min(680px,94vw);max-height:88vh;overflow:auto}
+.prov{position:relative;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:10px 0;transition:box-shadow .15s,border-color .15s}
+.prov:hover,.prov.on{border-color:rgb(var(--glow)/.6);box-shadow:0 4px 16px rgb(var(--glow)/.25)}
+.prov.on{border-left:4px solid var(--el)}.prov h3{display:flex;align-items:center;gap:8px;margin:0 0 6px;font-size:14px}
+.dot{width:9px;height:9px;border-radius:50%;background:#888;display:inline-block}.dot.g{background:var(--ok)}.dot.r{background:var(--bad)}
 h2.hd{cursor:pointer;user-select:none}
 .corner{margin-left:auto;text-align:right;font-size:11.5px;line-height:1.35;text-transform:none;letter-spacing:0;color:var(--faint);font-weight:400}
 .chev{font-style:normal;margin-left:auto;padding-left:8px;color:var(--faint);transition:transform .2s;font-size:14px}
@@ -86,7 +93,7 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--accent));transition:width .4s}
 #ovPct{font-size:22px;font-weight:700;color:var(--accent)}
 </style></head><body>
-<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="fwh" id="fwHead"><span id="fw">Firmware</span><button class="mini" onclick="fwCheck()">Check for update</button><button id="fwBtn" class="mini p" style="display:none" onclick="fwUpdate()">Update firmware</button></span></header>
+<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="fwh" id="fwHead"><button class="mini" id="aiBtn" onclick="openAI()">🤖 Connect to AI</button><span class="vsep"></span><span id="fw">Firmware</span><button class="mini" onclick="fwCheck()">Check for update</button><button id="fwBtn" class="mini p" style="display:none" onclick="fwUpdate()">Update firmware</button></span></header>
 <main><div class="col">
 <section class="card c-pendant lit" data-k="pendant"><h2 class="hd"><b>◉</b>Pendant<span class="corner" id="devMeta"></span><i class="chev">▾</i></h2><div class="body">
  <div id="dev" class="mute">Loading…</div>
@@ -101,6 +108,11 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 <div id="cw"></div>
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
 </div></main>
+<div id="aiDlg" class="dlg" onclick="if(event.target===this)closeAI()"><div class="dbox card c-detail">
+ <h2><b>🤖</b>Connect to AI<span class="corner">Used for minutes of meeting and translation</span><button class="mini" style="margin-left:10px" onclick="closeAI()">✕</button></h2>
+ <div id="aiBody" class="mute">Loading…</div>
+ <p class="mute small" style="text-align:left">🔒 Keys are encrypted on this PC with Windows' own protection, never shown again after saving, never written to logs, and only sent to that provider's official address. This app is reachable only from this laptop.</p>
+</div></div>
 <div id="ov" role="alertdialog" aria-live="assertive"><div class="box">
  <img id="ovImg" src="/static/loader-light.svg" alt="Working">
  <div id="ovMsg"></div><div id="ovSub"></div>
@@ -156,6 +168,37 @@ async function toggleConn(){const on=!st.settings.auto_connect;if(!on&&!confirm(
  await post('/api/device/connect/'+(on?'on':'off'));status()}
 async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
 async function sync(){showOv('sync','Copying recordings from the pendant','Starting',0);const r=await post('/api/sync').catch(e=>({message:e.message}));closeOv();showOv('result',r.message)}
+/* ---- AI connections: keys are sent once to this laptop's app and never come back */
+let aiSt=null;
+async function openAI(){$('#aiDlg').classList.add('show');await drawAI()}
+function closeAI(){$('#aiDlg').classList.remove('show');aiHead()}
+async function aiHead(){try{aiSt=await j('/api/ai')}catch(e){return}const p=aiSt.provider,m=(aiSt.models||{})[p];
+ $('#aiBtn').textContent='🤖 '+aiSt.names[p]+(m?' · '+m:'')}
+async function drawAI(){aiSt=await j('/api/ai');const P=aiSt.provider,M=aiSt.models||{},K=aiSt.keys;
+ const card=(id,title,status,ok,inner)=>`<div class="prov ${P===id?'on':''}"><h3><input type="radio" name="aip" ${P===id?'checked':''} onchange="aiUse('${id}')"> ${title}
+  <span class="dot ${ok?'g':'r'}"></span><span class="mute">${status}</span></h3>${inner}</div>`;
+ const om=aiSt.ollama_models;
+ let h=card('ollama','Local (Ollama)',om?`connected · ${om.length} models`:'not running',!!om,
+  `<div class="row"><input id="olUrl" value="${esc(aiSt.ollama_url)}" size="24"><select id="m_ollama">${(om||[]).map(x=>`<option ${x===M.ollama?'selected':''}>${esc(x)}</option>`).join('')}</select>
+   <button onclick="aiUse('ollama')">Use this</button></div>${om?'':'<div class="mute">Start Ollama on this PC, then reopen this window.</div>'}`);
+ for(const [id,title,ph] of [['gemini','Gemini (Google)','AIza…'],['openai','ChatGPT (OpenAI)','sk-…'],['anthropic','Claude (Anthropic)','sk-ant-…']]){
+  const k=K[id],has=k.saved||k.from_file;
+  h+=card(id,title,k.saved?'key saved':k.from_file?`${k.from_file} keys from your keys file`:'no key',has,
+   `<div class="row"><input type="password" id="k_${id}" placeholder="${k.saved?'•••••••• (saved, hidden)':'Paste API key '+ph}" autocomplete="off" size="26">
+    <button onclick="aiKey('${id}')">Save key</button>${k.saved?`<button class="danger" onclick="aiKey('${id}',true)">Remove</button>`:''}</div>
+    <div class="row"><select id="m_${id}"><option value="">${M[id]?esc(M[id]):(id==='gemini'?'Automatic (best free model)':'Choose a model…')}</option></select>
+    <button onclick="aiLoad('${id}')" ${has?'':'disabled'}>List models</button><button onclick="aiUse('${id}')" ${has?'':'disabled'}>Use this</button></div>`)}
+ h+=`<div class="row between"><span id="aiMsg" class="mute"></span><button class="p" onclick="aiTest()">Test current AI</button></div>`;
+ $('#aiBody').innerHTML=h}
+async function aiLoad(id){const sel=$('#m_'+id);sel.innerHTML='<option>Loading…</option>';
+ try{const ms=await j('/api/ai/models/'+id);sel.innerHTML=(id==='gemini'?'<option value="">Automatic (best free model)</option>':'')+ms.map(x=>`<option ${x===(aiSt.models||{})[id]?'selected':''}>${esc(x)}</option>`).join('')}
+ catch(e){sel.innerHTML='<option value="">'+esc(e.message)+'</option>'}}
+async function aiKey(id,remove){const inp=$('#k_'+id),key=remove?'':inp.value.trim();if(!remove&&!key)return;
+ if(remove&&!confirm('Remove the saved key?'))return;inp.value='';
+ showOv('check','Saving and checking the key','The key is encrypted on this PC');const r=await post('/api/ai/key',{provider:id,key});closeOv();
+ await drawAI();$('#aiMsg').textContent=r.message}
+async function aiUse(id){const sel=$('#m_'+id);await post('/api/ai/select',{provider:id,model:sel?sel.value:'',ollama_url:id==='ollama'?$('#olUrl').value:''});await drawAI();aiHead();$('#aiMsg').textContent='Now using '+aiSt.names[id]}
+async function aiTest(){$('#aiMsg').textContent='Testing…';const r=await post('/api/ai/test');$('#aiMsg').textContent=(r.ok?'✓ ':'✗ ')+r.message}
 async function fwCheck(){showOv('check','Checking for firmware updates','Asking Omi\'s official update service');let k=null,err=null;try{k=await post('/api/firmware/check')}catch(e){err=e.message}closeOv();
  if(err)showOv('result',err);else if(k&&k.update_available&&k.installable===false)showOv('result',`Firmware ${k.latest} is available. ${k.reason}`);else if(k&&!k.update_available)showOv('result',`Your pendant is up to date (firmware ${k.current}).`);status()}
 async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
@@ -174,7 +217,7 @@ async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.rec
  <span class="sep"></span><select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
  <input id="tgt" value="English" size="8"><button onclick="tr()">Translate</button></div>
  <div class="row"><a class="btn" href="/api/recordings/${id}/mp3/full">⬇ MP3 (clean)</a><a class="btn" href="/api/recordings/${id}/mp3/raw">⬇ MP3 (raw)</a>${r.files.includes('review-trimmed.mp3')?`<a class="btn" href="/api/recordings/${id}/mp3/trimmed">⬇ MP3 (silence removed)</a>`:''}<a class="btn" href="/files/${id}/original.ogg" download>⬇ Original (Opus)</a><button onclick="post('/api/recordings/${id}/open-folder')">📂 Open folder</button><button class="danger" onclick="delRec('${id}')">🗑 Delete</button>
- ${T?`<span class="sep"></span><button class="p" onclick="makeMom()">📝 Minutes of meeting</button><select id="momEng"><option value="gemini">Gemini (best)</option><option value="offline">Offline (private)</option></select><input id="momLang" value="English" size="8" title="Language of the minutes">`:''}</div>`;
+ ${T?`<span class="sep"></span><button class="p" onclick="makeMom()">📝 Minutes of meeting</button><select id="momEng"><option value="current">Current AI</option><option value="ollama">Local (private)</option><option value="gemini">Gemini</option><option value="openai">ChatGPT</option><option value="anthropic">Claude</option></select><input id="momLang" value="English" size="8" title="Language of the minutes">`:''}</div>`;
  if(r.mom)h+=momHtml(r.mom.json,id);
  if(T){h+=T.note?`<div class="note">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
   const tx=view==='roman'?esc(s.roman):view==='both'&&s.roman!==s.text?esc(s.text)+'<br><span class="mute">'+esc(s.roman)+'</span>':esc(s.text);
@@ -215,5 +258,5 @@ async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tg
 function applyCollapse(){document.querySelectorAll('.card[data-k]').forEach(c=>c.classList.toggle('collapsed',!!localStorage['col_'+c.dataset.k]))}
 document.addEventListener('click',e=>{const h=e.target.closest('h2.hd');if(!h||e.target.closest('button,input,select,a,label'))return;
  const c=h.closest('.card');c.classList.toggle('collapsed');localStorage['col_'+c.dataset.k]=c.classList.contains('collapsed')?1:''});
-applyCollapse();status();list();setInterval(status,1500);setInterval(list,15000);
+applyCollapse();aiHead();status();list();setInterval(status,1500);setInterval(list,15000);
 </script></body></html>

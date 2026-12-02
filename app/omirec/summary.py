@@ -75,36 +75,6 @@ def build_prompt(rec: dict, segments: list[dict], language: str) -> tuple[str, l
     return p, attendees
 
 
-def _gemini(prompt: str, keys: list[str], models: list[str]) -> tuple[str, str]:
-    for key in keys:
-        for model in models:
-            try:
-                r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                               headers={"x-goog-api-key": key},
-                               timeout=httpx.Timeout(120.0, connect=15.0),
-                               json={"contents": [{"parts": [{"text": prompt}]}],
-                                     "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}})
-            except httpx.HTTPError as e:
-                log.warning("gemini: %s", e)
-                continue
-            if r.status_code in (404, 429, 500, 503):
-                continue
-            if r.status_code in (401, 403):
-                break
-            if r.status_code == 200:
-                return r.json()["candidates"][0]["content"]["parts"][0]["text"], f"Gemini ({model})"
-    raise RuntimeError("Gemini is not available right now (free quota used up or offline). Try 'Offline'.")
-
-
-def _ollama(prompt: str, s: dict) -> tuple[str, str]:
-    model = s.get("summary_model", "gemma4:12b")
-    r = httpx.post(f"{s['ollama_url']}/api/generate", timeout=3600,
-                   json={"model": model, "prompt": prompt, "stream": False, "format": "json",
-                         "options": {"temperature": 0.1, "num_ctx": 32768}})
-    r.raise_for_status()
-    return r.json()["response"], f"Offline ({model})"
-
-
 def _clean(d: dict, attendees: list[str], seg_times: list[str]) -> dict:
     """Mechanical checks: owners must be attendees; times must exist in the transcript."""
     allowed = set(attendees)
@@ -167,13 +137,8 @@ def make_mom(rec: dict, segments: list[dict], s: dict, keys: dict, engine: str, 
     if not segments:
         raise ValueError("Transcribe the recording first.")
     prompt, attendees = build_prompt(rec, segments, language)
-    if engine == "offline":
-        raw, used = _ollama(prompt, s)
-    else:
-        try:
-            raw, used = _gemini(prompt, keys.get("gemini", []), s.get("gemini_models", ["gemini-2.5-flash"]))
-        except RuntimeError:
-            raw, used = _ollama(prompt, s)
+    from . import ai
+    raw, used = ai.generate(prompt, s, keys, None if engine in ("", "current") else engine, want_json=True)
     raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M)
     d = _clean(json.loads(raw), attendees, [hms(x["o0"]) for x in segments])
     d["engine"], d["language"] = used, language

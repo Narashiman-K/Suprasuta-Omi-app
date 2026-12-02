@@ -46,7 +46,9 @@ DEFAULTS = {
     "ollama_url": "http://127.0.0.1:11434",
     "translate_model": "translategemma:12b",
     "translate_target": "English",
-    "summary_model": "gemma4:12b",       # offline minutes of meeting (Ollama)
+    "summary_model": "gemma4:12b",       # default local model
+    "ai_provider": "gemini",              # ollama | gemini | openai | anthropic (minutes, translation)
+    "ai_models": {"ollama": "gemma4:12b"},
     "port": 8765,
 }
 

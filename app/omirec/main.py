@@ -138,6 +138,17 @@ class Name(BaseModel):
     name: str
 
 
+class KeyIn(BaseModel):
+    provider: str
+    key: str = ""
+
+
+class Select(BaseModel):
+    provider: str
+    model: str = ""
+    ollama_url: str = ""
+
+
 class Mom(BaseModel):
     engine: str = "gemini"
     language: str = "English"
@@ -317,6 +328,64 @@ def build_api(app: App) -> FastAPI:
         ids = [x["id"] for x in app.db.q("SELECT id FROM recordings WHERE status='no speech'")]
         return {"deleted": sum(_delete(i) for i in ids)}
 
+    # ---------------------------------------------------------------- AI connections (keys never returned)
+    @api.get("/api/ai")
+    def ai_info():
+        from . import ai
+        st = {"provider": app.settings.get("ai_provider", "gemini"), "models": app.settings.get("ai_models", {}),
+              "ollama_url": app.settings.get("ollama_url"), "keys": ai.key_status(app.keys), "names": ai.PROVIDERS}
+        try:
+            st["ollama_models"] = ai.list_models("ollama", app.settings, app.keys)
+        except Exception:
+            st["ollama_models"] = None  # Ollama not running
+        return st
+
+    @api.get("/api/ai/models/{provider}")
+    def ai_models(provider: str):
+        from . import ai
+        try:
+            return ai.list_models(provider, app.settings, app.keys)
+        except Exception as e:
+            raise HTTPException(400, ai.safe(e))
+
+    @api.post("/api/ai/key")
+    def ai_key(k: KeyIn):
+        from . import ai
+        if k.provider not in ("gemini", "openai", "anthropic"):
+            raise HTTPException(400)
+        ai.set_key(k.provider, k.key or None)
+        if not k.key:
+            return {"ok": True, "message": "Key removed"}
+        try:
+            n = len(ai.list_models(k.provider, app.settings, app.keys))
+            return {"ok": True, "message": f"Key saved and working ({n} models available)"}
+        except Exception as e:
+            return {"ok": False, "message": "Key saved, but the check failed: " + ai.safe(e)[:200]}
+
+    @api.post("/api/ai/select")
+    def ai_select(x: Select):
+        from . import ai
+        if x.provider not in ai.PROVIDERS:
+            raise HTTPException(400)
+        app.settings["ai_provider"] = x.provider
+        models = dict(app.settings.get("ai_models") or {})
+        if x.model:
+            models[x.provider] = x.model
+        app.settings["ai_models"] = models
+        if x.ollama_url.startswith(("http://127.0.0.1", "http://localhost")):
+            app.settings["ollama_url"] = x.ollama_url.rstrip("/")
+        config.save_settings(app.settings)
+        return {"ok": True}
+
+    @api.post("/api/ai/test")
+    async def ai_test():
+        from . import ai
+        try:
+            txt, used = await asyncio.to_thread(ai.generate, "Reply with exactly: OK", app.settings, app.keys)
+            return {"ok": True, "message": f"{used} answered: {txt.strip()[:40]}"}
+        except Exception as e:
+            return {"ok": False, "message": ai.safe(e)[:300]}
+
     @api.post("/api/recordings/{rid}/open-folder")
     def open_folder(rid: str):
         r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
@@ -331,7 +400,9 @@ def build_api(app: App) -> FastAPI:
         if not r or not (Path(r[0]["path"]) / "transcript.json").exists():
             raise HTTPException(400, "Transcribe the recording first")
         lang = (m.language or "English").replace(":", " ").strip()[:30]
-        app.db.enqueue(rid, f"mom:{'offline' if m.engine == 'offline' else 'gemini'}:{lang}", datetime.now())
+        from . import ai
+        eng = m.engine if m.engine in ai.PROVIDERS else "current"
+        app.db.enqueue(rid, f"mom:{eng}:{lang}", datetime.now())
         return {"ok": True}
 
     @api.post("/api/recordings/{rid}/translate")

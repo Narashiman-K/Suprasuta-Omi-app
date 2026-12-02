@@ -88,7 +88,7 @@ class Worker(threading.Thread):
             import json
             from . import summary
             _, engine, language = j["kind"].split(":", 2)
-            self._progress(f"{rid}: writing minutes of meeting ({'offline' if engine == 'offline' else 'Gemini'})")
+            self._progress(f"{rid}: writing minutes of meeting")
             t = json.loads((d / "transcript.json").read_text(encoding="utf-8"))
             labels = self.db.q("SELECT label FROM segments WHERE rec_id=? ORDER BY t0", (rid,))
             for sg, row in zip(t["segments"], labels):
@@ -102,7 +102,10 @@ class Worker(threading.Thread):
             for n, sg in enumerate(segs, 1):
                 self._progress(f"{rid}: translating {n}/{len(segs)}")
                 if sg["text"] and not (target.lower() == "english" and sg["lang"] == "en"):
-                    t = speech.translate(sg["text"], target, s)
+                    from . import ai
+                    t, _ = ai.generate(f"Translate the following text into {target}. Keep names as they are. "
+                                       f"Output only the translation.\n\n{sg['text']}", s, self.keys)
+                    t = t.strip()
                 else:
                     t = sg["text"]
                 self.db.x("UPDATE segments SET translation=? WHERE id=?", (t, sg["id"]))
