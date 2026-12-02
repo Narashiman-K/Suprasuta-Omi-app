@@ -155,7 +155,8 @@ def build_api(app: App) -> FastAPI:
     @api.get("/api/status")
     def status():
         q = app.db.q("SELECT kind, COUNT(*) n FROM jobs WHERE status IN ('queued','running') GROUP BY kind")
-        return {"firmware": app.fw, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
+        from . import RELEASE
+        return {"release": RELEASE, "firmware": app.fw, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
                 "cloud_warning": app.worker.cloud_warning, "queue": q,
                 "address": app.settings.get("device_address"), "settings": app.settings}
 

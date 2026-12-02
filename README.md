@@ -2,7 +2,7 @@
 
 Personal app for the Omi pendant. It records conversations, keeps the original audio untouched, separates and recognises speakers, and writes multilingual transcripts in each speaker's own language and script, with optional translation.
 
-Version 0.1.0 (Windows, first working version).
+Release **N-12-2026-1.2** (Windows). Release names follow N-<month>-<year>-<major>.<minor>: N is the Suprasūtā logo, the month and year are when it was released, minor releases add 0.1 and major releases go to the next whole number (2.0, 3.0).
 
 ## How to use
 

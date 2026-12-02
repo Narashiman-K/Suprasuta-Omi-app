@@ -41,6 +41,7 @@ Last updated: 2 December 2026
 | 32 | Pendant pairing | Found and remembered automatically on first run; reconnects on its own. "Forget pendant" to change. App starts with Windows (tray only). |
 | 33 | Firmware | Latest version comes from Omi's official update service (respects their rollout; on 2 Dec 2026: 3.0.21 for this pendant, not 3.0.24 which is limited). Packages that also replace the Bluetooth radio firmware are refused in this app and go through the official Omi app, because a failed radio update could leave the pendant unable to connect. Single-image updates install via MCUmgr in test-then-confirm mode. |
 | 34 | Pendant tested | Omi CV 1, hardware 5.0, firmware 3.0.17, codec 21 (Opus 20 ms). Live capture verified: 0 lost packets, transcript accurate. |
+| 35 | Release naming | N-<MM>-<YYYY>-<major>.<minor>, e.g. N-12-2026-1.2; next minor N-<month>-<year>-1.3, majors 2.0, 3.0. N is the logo; month/year of release, two-digit month. A plain numeric version (1.2.0) is kept inside the app for app stores. Git tags use the release name. |
 
 ## Open questions
 

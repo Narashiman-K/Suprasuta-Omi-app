@@ -59,7 +59,7 @@ audio{width:100%;margin:4px 0 8px}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--accent));transition:width .4s}
 #ovPct{font-size:22px;font-weight:700;color:var(--accent)}
 </style></head><body>
-<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="pill" id="pill"><i></i><span>…</span></span><span class="work" id="work"></span></header>
+<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="work" id="work"></span></header>
 <main><div class="col">
 <section class="card c-pendant lit"><h2><b>◉</b>Pendant</h2>
  <div id="dev" class="mute">Loading…</div>
@@ -102,6 +102,7 @@ function showOv(mode,msg,sub,pct){ovMode=mode;$('#ov').classList.add('show');$('
 function closeOv(){ovMode=null;$('#ov').classList.remove('show')}
 window.addEventListener('beforeunload',e=>{if(ovMode==='fw'){e.preventDefault();e.returnValue=''}});
 async function status(){try{st=await j('/api/status');}catch(e){return}
+ $('#rel').textContent=st.release||'';
  const d=st.device,c=d.recording?'#dc2626':d.syncing?'#d97706':d.connection==='connected'?'#2563eb':'#888';
  $('#pill').style.setProperty('--st',c);$('#pill span').textContent=(d.recording?'Recording':d.syncing?'Syncing':d.connection)+(d.battery!=null?' · battery '+d.battery+'%':'');
  $('#dev').innerHTML=st.address?`Remembered: <b>${esc(st.settings.device_label||st.info.model||'Omi')}</b> <button class="mini" onclick="renameDev()" title="Rename in this app only">✎ Rename</button><br><span class="mute">${esc(st.info.model||'Omi')} · ${esc(st.address)}</span><br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
