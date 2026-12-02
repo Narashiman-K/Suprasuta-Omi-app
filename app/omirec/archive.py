@@ -126,3 +126,45 @@ def verify_playable(ogg: Path, expected_seconds: float, tolerance: float = 0.15)
     if abs(decoded - expected_seconds) > tolerance + expected_seconds * 0.001:
         return False, f"length mismatch: decoded {decoded:.2f}s, expected {expected_seconds:.2f}s"
     return True, f"ok, {decoded:.2f}s decoded"
+
+
+def recover_unfinished() -> list[tuple[dict, Path]]:
+    """After a crash or forced stop: rebuild original.ogg and meta.json from original.omiraw
+    for any recording that was never closed. The raw file itself is never modified."""
+    from . import protocol as P
+
+    out = []
+    for raw in config.RECORDINGS.rglob("original.omiraw"):
+        d = raw.parent
+        if (d / "meta.json").exists():
+            continue
+        asm = P.FrameAssembler()
+        packets, items, first_ts = [], 0, None
+        try:
+            for kind, ts, data in iter_raw(raw):
+                first_ts = first_ts or ts
+                items += 1
+                if kind == KIND_LIVE:
+                    packets += asm.push(data)
+                elif kind == KIND_RING:
+                    packets += P.parse_record_frames(data)
+        except ValueError:
+            pass  # a torn final entry: keep everything before it
+        packets += asm.flush()
+        with open(d / "original.ogg", "wb") as fh:
+            w = OggOpusWriter(fh)
+            for p in packets:
+                try:
+                    w.write(p)
+                except ValueError:
+                    pass
+            w.close()
+        rid = d.name
+        m = {"id": rid, "source": rid.split("-")[2] if rid.count("-") >= 3 else "live", "codec": None, "device": {},
+             "started": datetime.fromtimestamp((first_ts or 0) / 1000).isoformat(timespec="seconds"),
+             "ended": None, "frames": w.packets, "duration_s": round(w.seconds, 3), "raw_items": items,
+             "lost_notifications": asm.lost_notifications, "recovered_after_crash": True,
+             "sha256_raw": sha256(raw), "sha256_ogg": sha256(d / "original.ogg")}
+        write_meta(d, m)
+        out.append((m, d))
+    return out

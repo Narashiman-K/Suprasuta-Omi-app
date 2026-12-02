@@ -32,6 +32,8 @@ class DeviceManager:
         self._live_paused = not settings.get("live_capture", True)
         self._stop = False
         self._storage_q: asyncio.Queue | None = None
+        self.hold = False  # True while a firmware update owns the Bluetooth link
+        self.on_found: Callable[[str], None] | None = None
 
     # ---------------------------------------------------------- helpers
     def _set(self, **kw):
@@ -61,8 +63,16 @@ class DeviceManager:
         """Keeps the pendant connected (auto-reconnect) while the app runs."""
         while not self._stop:
             addr = self.s.get("device_address")
-            if not addr or not self.s.get("auto_connect", True):
+            if self.hold or not self.s.get("auto_connect", True):
                 await asyncio.sleep(2)
+                continue
+            if not addr:  # first run: find the pendant automatically and remember it
+                self._set(connection="searching", message="Looking for your Omi pendant")
+                found = sorted(await self.scan(8.0), key=lambda d: -(d["rssi"] or -999))
+                if found and self.on_found:
+                    self.on_found(found[0]["address"])
+                else:
+                    await asyncio.sleep(10)
                 continue
             try:
                 await self._session(addr)
@@ -101,10 +111,19 @@ class DeviceManager:
             await c.start_notify(P.AUDIO_DATA, self._on_audio)
             if self.s.get("auto_sync", True):
                 asyncio.create_task(self.sync_storage())
-            while not disconnected.is_set() and not self._stop:
+            while not disconnected.is_set() and not self._stop and not self.hold:
                 await asyncio.sleep(1)
                 self._maybe_rollover()
         self.client = None
+
+    async def release_for_update(self):
+        """Closes the normal session so the firmware updater can use the link."""
+        self.hold = True
+        self._close_live("firmware update")
+        for _ in range(30):
+            if self.client is None:
+                return
+            await asyncio.sleep(0.5)
 
     async def disconnect(self):
         self._stop = True

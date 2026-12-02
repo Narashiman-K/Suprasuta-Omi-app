@@ -37,6 +37,41 @@ class App:
             self.tray = Tray(f"http://127.0.0.1:{self.settings['port']}",
                              {"toggle": self.toggle_live, "sync": self.sync_from_tray, "quit": self.quit})
         self.loop: asyncio.AbstractEventLoop | None = None
+        self.fw = {"status": "", "check": None, "busy": False}
+        self.device.on_found = self.remember
+
+    def remember(self, address: str):
+        self.settings["device_address"] = address
+        config.save_settings(self.settings)
+        log.info("pendant remembered: %s", address)
+
+    async def firmware_update(self):
+        from . import firmware
+        self.fw["busy"] = True
+        say = lambda m: (self.fw.__setitem__("status", m), log.info("firmware: %s", m))
+        try:
+            info = dict(self.device.info)
+            chk = await asyncio.to_thread(firmware.check, info)
+            self.fw["check"] = chk
+            if not chk.get("update_available"):
+                say(f"Already on the latest released firmware ({chk.get('current')}).")
+                return
+            if (self.device.state.get("battery") or 0) < 40:
+                say("Charge the pendant above 40% before updating.")
+                return
+            say(f"Downloading official firmware {chk['latest']}")
+            z = await asyncio.to_thread(firmware.download, chk["zip_url"])
+            await asyncio.to_thread(firmware.read_package, z)  # validate before touching the pendant
+            await self.device.release_for_update()
+            say(await firmware.install(info["address"], z, chk["latest"], say))
+        except firmware.UnsupportedPackage as e:
+            say(str(e))
+        except Exception as e:
+            log.exception("firmware update failed")
+            say(f"Update stopped: {e}. The pendant keeps its current firmware.")
+        finally:
+            self.fw["busy"] = False
+            self.device.hold = False
 
     def on_state(self):
         if self.tray:
@@ -96,7 +131,7 @@ def build_api(app: App) -> FastAPI:
     @api.get("/api/status")
     def status():
         q = app.db.q("SELECT kind, COUNT(*) n FROM jobs WHERE status IN ('queued','running') GROUP BY kind")
-        return {"device": app.device.state, "info": app.device.info, "worker": app.worker.status,
+        return {"firmware": app.fw, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
                 "cloud_warning": app.worker.cloud_warning, "queue": q,
                 "address": app.settings.get("device_address"), "settings": app.settings}
 
@@ -109,6 +144,44 @@ def build_api(app: App) -> FastAPI:
         app.settings["device_address"] = p.address
         config.save_settings(app.settings)
         return {"ok": True}
+
+    @api.post("/api/quit")
+    def quit_app():
+        app.quit()
+        return {"ok": True}
+
+    @api.post("/api/device/forget")
+    def forget():
+        app.settings["device_address"] = None
+        config.save_settings(app.settings)
+        return {"ok": True}
+
+    @api.post("/api/firmware/check")
+    async def fw_check():
+        from . import firmware
+        if not app.device.info:
+            raise HTTPException(400, "Pendant not connected")
+        app.fw["check"] = await asyncio.to_thread(firmware.check, dict(app.device.info))
+        return app.fw["check"]
+
+    @api.post("/api/firmware/update")
+    async def fw_update():
+        if app.fw["busy"]:
+            return {"message": "Update already running"}
+        if app.device.state.get("connection") != "connected":
+            raise HTTPException(400, "Pendant not connected")
+        asyncio.create_task(app.firmware_update())
+        return {"message": "Update started"}
+
+    @api.post("/api/autostart/{on}")
+    def autostart(on: str):
+        p = autostart_path()
+        if on == "on":
+            py = config.RUNTIME / "venv" / "Scripts" / "pythonw.exe"
+            p.write_text(f'@start "" /d "{config.ROOT / "app"}" "{py}" -m omirec --no-browser\r\n', encoding="utf-8")
+        elif p.exists():
+            p.unlink()
+        return {"autostart": p.exists()}
 
     @api.post("/api/live/{on}")
     def live(on: str):
@@ -194,10 +267,18 @@ def build_api(app: App) -> FastAPI:
     return api
 
 
+def autostart_path() -> Path:
+    return Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Suprasuta Omi Recorder.cmd"
+
+
 async def amain(no_browser=False):
     import uvicorn
     app = App()
     app.loop = asyncio.get_running_loop()
+    from .archive import recover_unfinished
+    for meta, d in recover_unfinished():
+        log.warning("recovered unfinished recording %s (%.1fs)", meta["id"], meta["duration_s"])
+        app.on_recording_closed(meta, d)
     app.worker.start()
     server = uvicorn.Server(uvicorn.Config(build_api(app), host="127.0.0.1", port=app.settings["port"], log_level="warning"))
     if not no_browser:
@@ -207,6 +288,11 @@ async def amain(no_browser=False):
 
 def main():
     config.ensure_dirs()
+    # pythonw.exe (no console) has no stdout/stderr; give them somewhere to go
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(config.DATA / "stderr.log", "a", encoding="utf-8", buffering=1)
     h = RotatingFileHandler(config.LOG_PATH, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     logging.basicConfig(level=logging.INFO, handlers=[h, logging.StreamHandler()],
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")

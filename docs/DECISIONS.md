@@ -38,6 +38,9 @@ Last updated: 2 December 2026
 | 29 | Windows stack (v0.1) | Python app with a local web page and tray icon, instead of Flutter. Reason: Flutter on Windows needs Visual Studio on C:, which is nearly full. The web page can later be reused for the web version; Android remains a separate build. |
 | 30 | Offline engines (v0.1) | ARM64 Windows has no wheels for faster-whisper or the current pyannote. Used instead: Silero VAD, pyannote segmentation 3.0 and 3D-Speaker ERes2Net voiceprints through sherpa-onnx (ONNX, native ARM64); Whisper large-v3-turbo through PyTorch CPU (native ARM64). |
 | 31 | Cloud engines (v0.1) | Gemini 3.5 Flash, then 2.5 Flash, across all 4 Google keys; Groq Whisper large-v3 as second choice. |
+| 32 | Pendant pairing | Found and remembered automatically on first run; reconnects on its own. "Forget pendant" to change. App starts with Windows (tray only). |
+| 33 | Firmware | Latest version comes from Omi's official update service (respects their rollout; on 2 Dec 2026: 3.0.21 for this pendant, not 3.0.24 which is limited). Packages that also replace the Bluetooth radio firmware are refused in this app and go through the official Omi app, because a failed radio update could leave the pendant unable to connect. Single-image updates install via MCUmgr in test-then-confirm mode. |
+| 34 | Pendant tested | Omi CV 1, hardware 5.0, firmware 3.0.17, codec 21 (Opus 20 ms). Live capture verified: 0 lost packets, transcript accurate. |
 
 ## Open questions
 

@@ -23,9 +23,14 @@ audio{width:100%;margin:4px 0}input,select{font:inherit;padding:4px 6px;border:1
 <main><div>
 <section><h2>Pendant</h2>
  <div id="dev" class="mute">Loading…</div>
- <div class="row"><button onclick="scan()">Find pendant</button><span id="found"></span></div>
+ <div class="row" id="pick" style="display:none"><button onclick="scan()">Find pendant</button><span id="found"></span></div>
+ <div class="row"><label class="mute"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label>
+ <button id="forget" onclick="if(confirm('Forget this pendant?'))post('/api/device/forget')">Forget pendant</button></div>
  <div class="row"><button class="p" id="liveBtn" onclick="toggleLive()">Start recording</button><button onclick="sync()">Sync pendant storage</button></div>
  <div id="msg" class="mute"></div></section>
+<section><h2>Firmware</h2><div id="fw" class="mute">Connect the pendant to check.</div>
+ <div class="row"><button onclick="fwCheck()">Check for update</button><button id="fwBtn" class="p" style="display:none" onclick="fwUpdate()">Update firmware</button></div>
+ <div id="fwMsg" class="mute"></div></section>
 <section><h2>Who is this?</h2><div id="unknown" class="mute">No unnamed voices.</div></section>
 <section><h2>Recordings</h2><div id="list" class="mute">None yet.</div></section>
 </div><div>
@@ -41,10 +46,15 @@ const hms=t=>{t=Math.max(0,t|0);return [t/3600|0,(t/60|0)%60,t%60].map(x=>String
 async function status(){try{st=await j('/api/status');}catch(e){return}
  const d=st.device,c=d.recording?'var(--red)':d.syncing?'var(--amb)':d.connection==='connected'?'var(--acc)':'#888';
  $('#hdr').innerHTML=`<span class="dot" style="background:${c}"></span>${d.recording?'Recording':d.syncing?'Syncing':d.connection}${d.battery!=null?' · battery '+d.battery+'%':''}`;
- $('#dev').innerHTML=st.address?`Pendant ${esc(st.address)}<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'No pendant chosen yet. Click "Find pendant".';
+ $('#dev').innerHTML=st.address?`Remembered: ${esc(st.info.model||'Omi')} (${esc(st.address)})<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
+ $('#pick').style.display=st.address?'none':'flex';$('#forget').style.display=st.address?'':'none';$('#auto').checked=st.autostart;
+ const f=st.firmware;if(f.check){const c=f.check;$('#fw').textContent=c.update_available?`Update available: ${c.current} → ${c.latest}`:`Up to date (${c.current})`;$('#fwBtn').style.display=c.update_available&&!f.busy?'':'none'}
+ $('#fwMsg').textContent=f.status||'';
  $('#msg').textContent=(d.sync_progress||'')+' '+(d.message||'');$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
  $('#work').textContent=st.worker||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
  $('#cw').innerHTML=st.cloud_warning?`<div class="warn">${esc(st.cloud_warning)}</div>`:'';}
+async function fwCheck(){$('#fw').textContent='Checking…';try{await post('/api/firmware/check')}catch(e){$('#fw').textContent='Connect the pendant first.'}status()}
+async function fwUpdate(){const c=st.firmware.check;if(!confirm(`Update pendant firmware ${c.current} → ${c.latest}?\n\nKeep the pendant next to the laptop and on charge. Takes about 3 to 5 minutes. Recording pauses during the update. If anything fails, the pendant keeps its current firmware.`))return;await post('/api/firmware/update');status()}
 async function scan(){$('#found').textContent='Searching…';const r=await post('/api/device/scan');
  $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found. Close the official app or switch off phone Bluetooth.';}
 async function use(a){await post('/api/device/use',{address:a});$('#found').textContent='Saved. Connecting…';}

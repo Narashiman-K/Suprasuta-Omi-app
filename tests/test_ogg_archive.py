@@ -58,3 +58,19 @@ def test_verify_catches_corruption(opus_packets, monkeypatch, tmp_path):
     ogg.write_bytes(bytes(data))
     ok, _ = archive.verify_playable(ogg, m["duration_s"])
     assert not ok
+
+
+def test_recover_unfinished(opus_packets, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "RECORDINGS", tmp_path)
+    w = archive.RecordingWriter("live", 21, {})
+    for n, p in enumerate(opus_packets):
+        w.raw(archive.KIND_LIVE, (n & 0xFFFF).to_bytes(2, "little") + b"\x00" + p)
+    w._raw.flush()  # simulate a crash: never closed, no meta.json
+    w._raw.close()
+    w._ogg_fh.close()
+    rec = archive.recover_unfinished()
+    assert len(rec) == 1
+    m, d = rec[0]
+    assert m["frames"] == len(opus_packets) and m["recovered_after_crash"]
+    ok, why = archive.verify_playable(d / "original.ogg", m["duration_s"])
+    assert ok, why
