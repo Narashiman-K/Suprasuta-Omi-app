@@ -138,6 +138,13 @@ def recover_unfinished() -> list[tuple[dict, Path]]:
         d = raw.parent
         if (d / "meta.json").exists():
             continue
+        if raw.stat().st_size <= len(RAW_MAGIC):  # nothing was ever captured: remove the empty folder
+            try:
+                from send2trash import send2trash
+                send2trash(str(d))
+            except Exception:
+                pass
+            continue
         asm = P.FrameAssembler()
         packets, items, first_ts = [], 0, None
         try:

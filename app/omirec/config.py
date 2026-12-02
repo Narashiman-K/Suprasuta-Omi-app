@@ -38,7 +38,7 @@ DEFAULTS = {
     "min_silence_s": 1.0,
     "speech_pad_s": 0.25,
     "diarization_threshold": 0.5,
-    "voiceprint_match": 0.62,
+    "voiceprint_match": 0.65,
     "asr_model": "openai/whisper-large-v3-turbo",
     "low_confidence": 0.60,
     "cloud_fallback": True,
@@ -65,6 +65,8 @@ def load_settings() -> dict:
         s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
     # model lists follow the app's tested defaults (Google retires model names over time)
     s["gemini_models"] = DEFAULTS["gemini_models"]
+    if s.get("voiceprint_match") in (0.62, 0.5):  # value tuned for the old voice model
+        s["voiceprint_match"] = DEFAULTS["voiceprint_match"]
     return s
 
 

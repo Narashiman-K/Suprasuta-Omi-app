@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS voiceprints(speaker_id INTEGER, emb BLOB, n INTEGER);
 CREATE TABLE IF NOT EXISTS rec_speakers(
   rec_id TEXT, label TEXT, speaker_id INTEGER, score REAL, sample_t0 REAL, sample_t1 REAL, emb BLOB,
   PRIMARY KEY(rec_id, label));
+CREATE TABLE IF NOT EXISTS voice_samples(id INTEGER PRIMARY KEY, speaker_id INTEGER, emb BLOB, rec_id TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY, rec_id TEXT, kind TEXT, status TEXT, run_after TEXT,
   attempts INTEGER DEFAULT 0, error TEXT, updated TEXT);
@@ -38,6 +39,12 @@ class DB:
         self.c.row_factory = sqlite3.Row
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
+        for col in ("name TEXT", "guess TEXT", "dur REAL"):  # added in N-12-2026-1.2
+            try:
+                self.c.execute(f"ALTER TABLE rec_speakers ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
+        self.c.commit()
 
     def q(self, sql, args=()):
         with self.lock:
@@ -90,6 +97,19 @@ class DB:
             self.x("UPDATE voiceprints SET emb=?, n=? WHERE speaker_id=?", (new.astype(np.float32).tobytes(), n + 1, sid))
         else:
             self.x("INSERT INTO voiceprints(speaker_id,emb,n) VALUES(?,?,1)", (sid, emb.tobytes()))
+
+    def add_sample(self, sid: int, emb: np.ndarray, rec_id: str = "", keep: int = 30):
+        emb = (emb / (np.linalg.norm(emb) + 1e-9)).astype(np.float32)
+        self.x("INSERT INTO voice_samples(speaker_id,emb,rec_id,created) VALUES(?,?,?,?)",
+               (sid, emb.tobytes(), rec_id, datetime.now().isoformat()))
+        self.x("DELETE FROM voice_samples WHERE speaker_id=? AND id NOT IN "
+               "(SELECT id FROM voice_samples WHERE speaker_id=? ORDER BY id DESC LIMIT ?)", (sid, sid, keep))
+
+    def samples(self) -> dict[int, tuple[str, list[np.ndarray]]]:
+        out: dict = {}
+        for r in self.q("SELECT v.speaker_id, v.emb, s.name FROM voice_samples v JOIN speakers s ON s.id=v.speaker_id"):
+            out.setdefault(r["speaker_id"], (r["name"], []))[1].append(np.frombuffer(r["emb"], dtype=np.float32))
+        return out
 
     def to_json(self, rows):
         return json.loads(json.dumps(rows, default=str))

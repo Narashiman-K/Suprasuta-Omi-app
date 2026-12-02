@@ -18,6 +18,7 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .fwh{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12.5px}
 .fwh .ok{color:var(--ok);font-weight:600}.fwh .up{color:var(--accent);font-weight:600}
 #cw:empty{display:none}
+.c-list .body{max-height:330px;overflow:auto;padding-right:4px}
 .pctl{display:inline-flex;align-items:center;gap:6px;margin-left:10px;text-transform:none}
 .vol{width:80px;accent-color:var(--accent);padding:0;border:0;background:none}.vol:hover{box-shadow:none}
 .rrow{display:flex;gap:8px;align-items:center;justify-content:space-between}.ract{display:flex;gap:6px;flex:none}
@@ -105,10 +106,11 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
  <button id="connBtn" onclick="toggleConn()">Disconnect (use phone)</button><button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
  <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label><span id="msg" class="small"></span></div>
 </div></section>
-<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div></div></section>
-<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
+<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div><div id="people" class="small" style="text-align:left;margin-top:8px"></div></div></section>
+
 </div><div class="col">
 <div id="cw"></div>
+<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
 </div></main>
 <div id="aiDlg" class="dlg" onclick="if(event.target===this)closeAI()"><div class="dbox card c-detail">
@@ -149,7 +151,7 @@ async function status(){try{st=await j('/api/status');}catch(e){return}
  $('#pick').style.display=st.address?'none':'flex';$('#forget').style.display=st.address?'':'none';$('#auto').checked=st.autostart;
  $('#msg').textContent=d.message||'';$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
  const ac=st.settings.auto_connect;$('#connBtn').textContent=ac?'Disconnect (use phone)':'Connect pendant';$('#connBtn').className=ac?'':'p';$('#liveBtn').disabled=!ac;
- $('#work').textContent=st.worker||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
+ $('#work').textContent=[st.worker2,st.worker].filter(Boolean).join(' · ')||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
  $('#cw').innerHTML=st.cloud_warning?`<div class="note">${esc(st.cloud_warning)}</div>`:'';
  const f=st.firmware,k=f.check;
  const fv=st.info.firmware;
@@ -211,7 +213,7 @@ async function list(){let r=await j('/api/recordings');if(!r.length)return;if(lo
  $('#list').innerHTML=r.map(x=>`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><div><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br>
  <span class="mute">🗣 ${x.speech_s!=null?hms(x.speech_s)+' speech':'…'} <span class="small">(of ${hms(x.duration_s)})</span> · ${esc(x.status)}</span></div>
  <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete">🗑</button></span></div></div>`).join('');
- const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
+ const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';people();$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute">${esc(v.label)} · ${Math.round(v.dur||0)} s · ${esc(v.started.slice(0,16).replace('T',' '))}</span>${v.guess?`<button class="mini p" onclick="nameIt('${v.rec_id}','${esc(v.label)}','${esc(v.guess)}')">Is it ${esc(v.guess)}? ✓ Yes</button>`:''}<input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
 /* one shared player: play/pause toggles, stop, volume (remembered) */
 let player=new Audio(),pKey=null;player.volume=+(localStorage.vol||1);
 document.querySelectorAll('.vol').forEach(v=>v.value=player.volume);
@@ -223,6 +225,12 @@ function stopP(){player.pause();if(pKey)player.currentTime=0;pKey=null;pRefresh(
 function toggle(k,src){if(pKey===k){player.paused?player.play():player.pause();return}pKey=k;player.src=src;player.play()}
 function hear(rid,a,b,label){toggle(`who:${rid}:${label}`,`/files/${rid}/review-trimmed.mp3#t=${a},${b}`)}
 function playRec(id){toggle('rec:'+id,`/files/${id}/review-trimmed.mp3`)}
+/* if the silence-removed copy is not ready yet, play the recording itself */
+player.addEventListener('error',()=>{if(pKey&&pKey.startsWith('rec:')&&!player.src.includes('/mp3/raw')){player.src=`/api/recordings/${pKey.slice(4)}/mp3/raw`;player.play()}});
+async function people(){const p=await j('/api/speakers');$('#people').innerHTML=p.length?'People known: '+p.map(x=>`${esc(x.name)} <span class="mute">(${x.samples} voice samples)</span>`).join(', ')+(p.length>1?` <button class="mini" onclick="mergeP()">Merge two names…</button>`:''):''}
+async function mergeP(){const p=(await j('/api/speakers')).map(x=>x.name);const a=prompt('Merge which name?\n'+p.join(', '));if(!a)return;
+ const b=prompt(`Into which name? ("${a}" will become this person)\n`+p.filter(x=>x!==a).join(', '));if(!b||!p.includes(a))return;
+ await post('/api/speakers/merge',{src:a,dst:b});list()}
 async function nameIt(rid,label,name){if(!name.trim())return;await post(`/api/recordings/${rid}/name`,{label,name});list();if(cur===rid)openRec(rid)}
 async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.recording,T=r.transcript;
  let h=`<h2 class="hd"><b>♪</b>${esc(R.started.replace('T',' '))} · ${esc(R.source)}<span class="corner">${esc(R.status)}${R.note?'<br>'+esc(R.note):''}</span><i class="chev">▾</i></h2><div class="body">`;

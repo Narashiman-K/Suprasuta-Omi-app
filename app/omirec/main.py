@@ -31,7 +31,9 @@ class App:
         self.db = DB()
         self.tray = None
         self.device = DeviceManager(self.settings, self.on_recording_closed, self.on_state)
-        self.worker = Worker(self.db, lambda: self.settings, self.keys, self.on_state)
+        # fast lane (MP3s, silence removal) never waits behind a long transcription
+        self.fast = Worker(self.db, lambda: self.settings, self.keys, self.on_state, kinds=("prepare",))
+        self.worker = Worker(self.db, lambda: self.settings, self.keys, self.on_state, exclude=("prepare",))
         if tray:
             from .tray import Tray
             self.tray = Tray(f"http://127.0.0.1:{self.settings['port']}",
@@ -149,6 +151,11 @@ class Select(BaseModel):
     ollama_url: str = ""
 
 
+class Merge(BaseModel):
+    src: str
+    dst: str
+
+
 class Mom(BaseModel):
     engine: str = "gemini"
     language: str = "English"
@@ -172,7 +179,7 @@ def build_api(app: App) -> FastAPI:
     def status():
         q = app.db.q("SELECT kind, COUNT(*) n FROM jobs WHERE status IN ('queued','running') GROUP BY kind")
         from . import RELEASE
-        return {"release": RELEASE, "firmware": app.fw, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
+        return {"release": RELEASE, "firmware": app.fw, "worker2": app.fast.status, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
                 "cloud_warning": app.worker.cloud_warning, "queue": q,
                 "address": app.settings.get("device_address"), "settings": app.settings}
 
@@ -415,17 +422,25 @@ def build_api(app: App) -> FastAPI:
         r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
         if not r or not n.name.strip():
             raise HTTPException(400)
-        speech.name_speaker(app.db, rid, n.label, n.name, Path(r[0]["path"]))
+        speech.name_speaker(app.db, rid, n.label, n.name, Path(r[0]["path"]),
+                            float(app.settings.get("voiceprint_match", 0.65)))
         return {"ok": True}
 
     @api.get("/api/unknown-voices")
     def unknown():
-        return app.db.q("SELECT rs.rec_id, rs.label, rs.sample_t0, rs.sample_t1, r.started FROM rec_speakers rs "
-                        "JOIN recordings r ON r.id=rs.rec_id WHERE rs.speaker_id IS NULL ORDER BY r.started DESC LIMIT 50")
+        return app.db.q("SELECT rs.rec_id, rs.label, rs.guess, rs.dur, rs.sample_t0, rs.sample_t1, r.started FROM rec_speakers rs "
+                        "JOIN recordings r ON r.id=rs.rec_id WHERE rs.speaker_id IS NULL AND COALESCE(rs.dur, 99) >= 3 "
+                        "ORDER BY r.started DESC LIMIT 50")
 
     @api.get("/api/speakers")
     def speakers():
-        return app.db.q("SELECT s.id, s.name, v.n samples FROM speakers s LEFT JOIN voiceprints v ON v.speaker_id=s.id ORDER BY s.name")
+        return app.db.q("SELECT s.id, s.name, COUNT(v.id) samples FROM speakers s LEFT JOIN voice_samples v "
+                        "ON v.speaker_id=s.id GROUP BY s.id ORDER BY s.name")
+
+    @api.post("/api/speakers/merge")
+    def merge(m: Merge):
+        speech.merge_people(app.db, m.src.strip(), m.dst.strip())
+        return {"ok": True}
 
     @api.post("/api/settings")
     def settings(s: dict):
@@ -454,6 +469,7 @@ async def amain(no_browser=False):
     for meta, d in recover_unfinished():
         log.warning("recovered unfinished recording %s (%.1fs)", meta["id"], meta["duration_s"])
         app.on_recording_closed(meta, d)
+    app.fast.start()
     app.worker.start()
     server = uvicorn.Server(uvicorn.Config(build_api(app), host="127.0.0.1", port=app.settings["port"], log_level="warning"))
     if not no_browser:

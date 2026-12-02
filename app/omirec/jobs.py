@@ -21,8 +21,9 @@ def next_overnight(hour: int) -> datetime:
 
 
 class Worker(threading.Thread):
-    def __init__(self, db, settings_ref, keys, on_state):
+    def __init__(self, db, settings_ref, keys, on_state, kinds=None, exclude=()):
         super().__init__(daemon=True)
+        self.kinds, self.exclude = kinds, exclude
         self.db, self.sref, self.keys, self.on_state = db, settings_ref, keys, on_state
         self.status = ""
         self.cloud_warning = ""
@@ -34,12 +35,14 @@ class Worker(threading.Thread):
 
     def run(self):
         # jobs interrupted by a crash or shutdown go back in the queue
-        self.db.x("UPDATE jobs SET status='queued' WHERE status='running'")
+        self.db.x("UPDATE jobs SET status='queued' WHERE status='running' AND kind " +
+                  ("IN" if self.kinds else "NOT IN") + " (%s)" % ",".join("'%s'" % k for k in (self.kinds or self.exclude)))
         idle_since = time.time()
         while not self.stop:
-            jobs = self.db.due_jobs()
+            jobs = [j for j in self.db.due_jobs()
+                    if (self.kinds is None or j["kind"] in self.kinds) and j["kind"] not in self.exclude]
             if not jobs:
-                if time.time() - idle_since > 600:
+                if self.kinds is None and time.time() - idle_since > 600:
                     speech.unload_models()  # free memory when idle
                 time.sleep(5)
                 continue
@@ -84,6 +87,9 @@ class Worker(threading.Thread):
                                force_cloud=j["kind"] == "cloud")
             self.cloud_warning = r.get("note", "")
             self.db.set_status(rid, "transcribed", r.get("note") or None)
+        elif j["kind"] == "voices":
+            self._progress(f"{rid}: recognising voices")
+            speech.reidentify(self.db, rid, d, s)
         elif j["kind"].startswith("mom:"):
             import json
             from . import summary

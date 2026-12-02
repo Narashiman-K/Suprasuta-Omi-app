@@ -59,6 +59,13 @@ _lock = threading.Lock()
 _models: dict = {}
 
 
+def _spk_model():
+    """WeSpeaker ResNet34-LM (VoxCeleb, thousands of speakers): far better across sessions and devices
+    than the first model, which scored the same person in two recordings as strangers."""
+    m = config.MODELS / "wespeaker_en_voxceleb_resnet34_LM.onnx"
+    return m if m.exists() else config.MODELS / "speaker_embedding.onnx"
+
+
 def _diarizer(threshold: float):
     import sherpa_onnx
     key = ("diar", threshold)
@@ -69,7 +76,7 @@ def _diarizer(threshold: float):
                     model=str(config.MODELS / "sherpa-onnx-pyannote-segmentation-3-0" / "model.onnx")),
                 num_threads=4),
             embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
-                model=str(config.MODELS / "speaker_embedding.onnx"), num_threads=4),
+                model=str(_spk_model()), num_threads=4),
             clustering=sherpa_onnx.FastClusteringConfig(num_clusters=-1, threshold=threshold),
             min_duration_on=0.3, min_duration_off=0.5)
         if not cfg.validate():
@@ -82,7 +89,7 @@ def _embedder():
     import sherpa_onnx
     if "emb" not in _models:
         _models["emb"] = sherpa_onnx.SpeakerEmbeddingExtractor(
-            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(config.MODELS / "speaker_embedding.onnx"), num_threads=4))
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(_spk_model()), num_threads=4))
     return _models["emb"]
 
 
@@ -341,57 +348,147 @@ def process(db, rid: str, rec_dir: Path, s: dict, keys: dict, progress=lambda m:
     return {"segments": len(segs), "cloud_checked": len(cloud_idx), "note": note}
 
 
+MERGE_SAME = 0.65   # two voices in one recording this similar are the same person
+MIN_ASK_S = 3.0     # voices with less speech than this are not put in "Who is this?"
+
+
+MARGIN = 0.08       # the best person must beat the next one by this much to be named automatically
+
+
+def match_person(db, e: np.ndarray, match: float | None = None) -> tuple[int | None, str | None, float]:
+    """Best known person for a voice: mean of that person's three closest saved samples.
+    With `match`, returns no person unless the score passes it AND clearly beats the runner-up."""
+    scores = []
+    for sid, (name, embs) in db.samples().items():
+        sims = sorted((float(e @ x) for x in embs), reverse=True)[:3]
+        scores.append((float(np.mean(sims)) if sims else -1.0, sid, name))
+    if not scores:
+        return None, None, -1.0
+    scores.sort(reverse=True)
+    sc, sid, name = scores[0]
+    second = scores[1][0] if len(scores) > 1 else -1.0
+    if match is not None and (sc < match or sc - second < MARGIN):
+        return None, name, sc  # not sure: keep the name only as a suggestion
+    return sid, name, sc
+
+
 def _assign_speakers(db, rid, audio, turns, match: float) -> dict[int, str]:
-    prints = db.voiceprints()
-    labels: dict[int, str] = {}
-    db.x("DELETE FROM rec_speakers WHERE rec_id=?", (rid,))
-    for spk in sorted({t[2] for t in turns}):
+    clusters = sorted({t[2] for t in turns})
+    info = {}
+    for spk in clusters:
         mine = sorted([t for t in turns if t[2] == spk], key=lambda t: t[1] - t[0], reverse=True)
         sample = np.concatenate([audio[int(a * SR):int(b * SR)] for a, b, _ in mine[:3]])[: 20 * SR]
-        e = embed(sample)
-        best, score = None, -1.0
-        for sid, name, v, _n in prints:
-            sc = float(np.dot(e, v))
-            if sc > score:
-                best, score = (sid, name), sc
-        longest = mine[0]
-        if best and score >= match:
-            labels[spk] = best[1]
-            sid = best[0]
-            if score >= match + 0.1:
-                db.add_voiceprint(sid, e)
+        info[spk] = {"emb": embed(sample), "dur": sum(b - a for a, b, _ in mine), "longest": mine[0]}
+    # the same person split into two "speakers" inside one recording: merge them
+    root = {c: c for c in clusters}
+    order = sorted(clusters, key=lambda c: -info[c]["dur"])
+    for i, a in enumerate(order):
+        for b in order[i + 1:]:
+            if root[b] == b and root[a] == a and float(info[a]["emb"] @ info[b]["emb"]) >= MERGE_SAME:
+                root[b] = a
+    labels: dict[int, str] = {}
+    db.x("DELETE FROM rec_speakers WHERE rec_id=?", (rid,))
+    n = 0
+    for spk in order:
+        if root[spk] != spk:
+            continue
+        n += 1
+        members = [c for c in clusters if root[c] == spk]
+        dur = sum(info[c]["dur"] for c in members)
+        e = info[spk]["emb"]
+        sid, name, score = match_person(db, e, match)
+        key = f"Speaker {n}"
+        if sid is not None and score >= match:
+            display = name
+            if score >= match + 0.15 and dur >= MIN_ASK_S:
+                db.add_sample(sid, e, rid)  # learn this voice a little more each time
         else:
-            labels[spk] = f"Speaker {spk + 1}"
-            sid = None
-        db.x("INSERT INTO rec_speakers(rec_id,label,speaker_id,score,sample_t0,sample_t1,emb) VALUES(?,?,?,?,?,?,?)",
-             (rid, labels[spk], sid, round(score, 3), longest[0], min(longest[1], longest[0] + 8), e.tobytes()))
+            display, sid = key, None
+        guess = name if (sid is None and name and score >= match - 0.2) else None
+        lo = info[spk]["longest"]
+        db.x("INSERT INTO rec_speakers(rec_id,label,name,speaker_id,score,guess,dur,sample_t0,sample_t1,emb) "
+             "VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (rid, key, display if sid else None, sid, round(score, 3), guess, round(dur, 1),
+              lo[0], min(lo[1], lo[0] + 8), e.tobytes()))
+        for c in members:
+            labels[c] = display
     return labels
 
 
-def name_speaker(db, rid: str, label: str, name: str, rec_dir: Path):
-    """Owner names a voice: store the voiceprint, relabel this recording, then re-match other unknown voices."""
+def name_speaker(db, rid: str, label: str, name: str, rec_dir: Path, match: float = 0.65):
+    """Owner names a voice. The same name may be given to several voices (they all become that person);
+    the voice is saved as a sample, then every other unnamed voice is checked again."""
     name = name.strip()
     sid = db.speaker_id(name)
-    row = db.q("SELECT emb FROM rec_speakers WHERE rec_id=? AND label=?", (rid, label))
+    row = db.q("SELECT name, emb FROM rec_speakers WHERE rec_id=? AND label=?", (rid, label))
     if not row:
-        raise KeyError("unknown speaker label")
-    db.add_voiceprint(sid, np.frombuffer(row[0]["emb"], dtype=np.float32))
-    _relabel(db, rid, label, name, sid, rec_dir)
-    v = [p for p in db.voiceprints() if p[0] == sid][0][2]
-    for r in db.q("SELECT rec_id,label,emb FROM rec_speakers WHERE speaker_id IS NULL"):
-        if float(np.dot(np.frombuffer(r["emb"], dtype=np.float32), v)) >= 0.62:
+        raise KeyError("unknown voice")
+    db.add_sample(sid, np.frombuffer(row[0]["emb"], dtype=np.float32), rid)
+    _apply(db, rid, label, row[0]["name"] or label, name, sid, rec_dir)
+    for r in db.q("SELECT rec_id, label, emb FROM rec_speakers WHERE speaker_id IS NULL"):
+        s_id, s_name, sc = match_person(db, np.frombuffer(r["emb"], dtype=np.float32), match)
+        if s_id is not None and sc >= match:
             rec = db.q("SELECT path FROM recordings WHERE id=?", (r["rec_id"],))
             if rec:
-                _relabel(db, r["rec_id"], r["label"], name, sid, Path(rec[0]["path"]))
+                _apply(db, r["rec_id"], r["label"], r["label"], s_name, s_id, Path(rec[0]["path"]))
 
 
-def _relabel(db, rid, old, new, sid, rec_dir: Path):
-    db.x("UPDATE rec_speakers SET label=?, speaker_id=? WHERE rec_id=? AND label=?", (new, sid, rid, old))
-    db.x("UPDATE segments SET label=? WHERE rec_id=? AND label=?", (new, rid, old))
+def _apply(db, rid, key, old_display, new, sid, rec_dir: Path):
+    db.x("UPDATE rec_speakers SET name=?, speaker_id=?, guess=NULL WHERE rec_id=? AND label=?", (new, sid, rid, key))
+    db.x("UPDATE segments SET label=? WHERE rec_id=? AND label=?", (new, rid, old_display))
     t = rec_dir / "transcript.json"
     if t.exists():
         j = json.loads(t.read_text(encoding="utf-8"))
         for sg in j["segments"]:
-            if sg["label"] == old:
+            if sg["label"] == old_display:
                 sg["label"] = new
         t.write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def reidentify(db, rid: str, rec_dir: Path, s: dict) -> int:
+    """Re-runs speaker separation and voice matching only, and relabels the existing transcript lines
+    (each line takes the voice it overlaps most). No transcription is repeated."""
+    audio, _ = load_speech(rec_dir)
+    if not len(audio):
+        return 0
+    turns = diarize(audio, float(s.get("diarization_threshold", 0.5)))
+    labels = _assign_speakers(db, rid, audio, turns, float(s.get("voiceprint_match", 0.5)))
+
+    def who(a, b):
+        best, ov = None, 0.0
+        for ta, tb, spk in turns:
+            o = min(b, tb) - max(a, ta)
+            if o > ov:
+                best, ov = spk, o
+        return labels.get(best, "Speaker ?") if best is not None else "Speaker ?"
+    rows = db.q("SELECT id, t0, t1 FROM segments WHERE rec_id=?", (rid,))
+    for r in rows:
+        db.x("UPDATE segments SET label=? WHERE id=?", (who(r["t0"], r["t1"]), r["id"]))
+    t = rec_dir / "transcript.json"
+    if t.exists():
+        j = json.loads(t.read_text(encoding="utf-8"))
+        for sg in j["segments"]:
+            sg["label"] = who(sg["t0"], sg["t1"])
+        t.write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
+    return len(rows)
+
+
+def merge_people(db, src: str, dst: str):
+    """Two names for one person (e.g. 'Avin' and 'Avin Iyengar'): move everything to `dst`."""
+    a = db.q("SELECT id FROM speakers WHERE name=?", (src,))
+    if not a:
+        raise KeyError(src)
+    to = db.speaker_id(dst)
+    db.x("UPDATE voice_samples SET speaker_id=? WHERE speaker_id=?", (to, a[0]["id"]))
+    db.x("UPDATE rec_speakers SET speaker_id=?, name=? WHERE speaker_id=?", (to, dst, a[0]["id"]))
+    db.x("UPDATE segments SET label=? WHERE label=?", (dst, src))
+    for r in db.q("SELECT path FROM recordings"):
+        t = Path(r["path"]) / "transcript.json"
+        if t.exists():
+            j = json.loads(t.read_text(encoding="utf-8"))
+            if any(sg["label"] == src for sg in j["segments"]):
+                for sg in j["segments"]:
+                    if sg["label"] == src:
+                        sg["label"] = dst
+                t.write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
+    db.x("DELETE FROM speakers WHERE id=?", (a[0]["id"],))
