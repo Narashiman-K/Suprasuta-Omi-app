@@ -47,6 +47,9 @@ label.chk:hover{box-shadow:0 0 0 1px rgb(var(--glow)/.35),0 4px 16px rgb(var(--g
 .seg:hover{background:color-mix(in oklab,var(--el) 8%,transparent);box-shadow:0 2px 12px rgb(var(--glow)/.22)}
 .who{font-weight:700;color:var(--el)}.low{border-left:3px solid #d97706}.tr{color:var(--soft);font-style:italic;margin-top:3px}
 audio{width:100%;margin:4px 0 8px}
+h3{margin:10px 0 4px}h4{margin:14px 0 4px;color:var(--soft);text-transform:uppercase;font-size:12px;letter-spacing:.05em}
+table.mom{width:100%;border-collapse:collapse;font-size:13px}table.mom th,table.mom td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 .note{border-radius:10px;padding:9px 12px;margin:8px 0;font-size:13px;background:color-mix(in oklab,#d97706 14%,var(--raised));border:1px solid color-mix(in oklab,#d97706 45%,var(--line))}
 .okn{background:color-mix(in oklab,var(--ok) 12%,var(--raised));border-color:color-mix(in oklab,var(--ok) 40%,var(--line))}
 /* blocking overlay with the Suprasūtā loader */
@@ -143,12 +146,39 @@ async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.rec
  if(r.files.includes('review-trimmed.mp3'))h+=`<div class="mute">Silence removed</div><audio id="trim" controls preload="none" src="/files/${id}/review-trimmed.mp3"></audio>`;
  h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button></div>
  <div class="row"><select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
- <input id="tgt" value="English" size="9"><button onclick="tr()">Translate</button><a class="btn" href="/files/${id}/original.ogg" download>Original audio</a></div>`;
+ <input id="tgt" value="English" size="9"><button onclick="tr()">Translate</button></div>
+ <div class="row"><a class="btn" href="/api/recordings/${id}/mp3/full">⬇ Download MP3 (full)</a>${r.files.includes('review-trimmed.mp3')?`<a class="btn" href="/api/recordings/${id}/mp3/trimmed">⬇ MP3 (silence removed)</a>`:''}<a class="btn" href="/files/${id}/original.ogg" download>⬇ Original (Opus)</a><button onclick="post('/api/recordings/${id}/open-folder')">📂 Open folder</button></div>`;
+ if(T){h+=`<div class="row"><button class="p" onclick="makeMom()">📝 Summarise / Minutes of meeting</button><select id="momEng"><option value="gemini">Gemini (best)</option><option value="offline">Offline (private)</option></select><input id="momLang" value="English" size="9" title="Language of the minutes"></div>`}
+ if(r.mom)h+=momHtml(r.mom.json,id);
  if(T){h+=T.note?`<div class="note">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
   const tx=view==='roman'?esc(s.roman):view==='both'&&s.roman!==s.text?esc(s.text)+'<br><span class="mute">'+esc(s.roman)+'</span>':esc(s.text);
   return `<div class="seg ${low?'low':''}" onclick="seek(${s.o0},${s.t0})"><span class="mute">${hms(s.o0)}</span><span class="who">${esc(s.label)}</span><span>${tx}${s.translation&&s.translation!==s.text?'<div class="tr">'+esc(s.translation)+'</div>':''}<div class="mute">${esc(s.lang)} · ${esc(s.engine)}${s.confidence!=null?' · '+Math.round(s.confidence*100)+'%':''}</div></span></div>`}).join('')}
  else h+='<p class="mute">Not transcribed yet.</p>';
  $('#detail').innerHTML=h;$('#view').value=view;list()}
+const tsec=s=>{const[a,b,c]=s.split(':').map(Number);return a*3600+b*60+c};
+const tl=x=>(x.times||[]).map(t=>`<a href="#" class="mute" onclick="seek(${tsec(t)},null);return false">${t}</a>`).join(' ');
+function momHtml(m,id){const li=a=>a.map(x=>`<li>${esc(x)}</li>`).join('');
+ return `<section class="card c-fw lit" style="margin-top:14px"><h2><b>📝</b>Minutes of meeting</h2>
+ <div class="row"><button onclick="copyMom()">Copy for email</button><a class="btn" href="/files/${id}/mom.md" download="Minutes ${esc(m.title)}.md">⬇ Download</a><span class="mute">${esc(m.engine)} · ${esc(m.created)}</span></div>
+ ${m.unnamed&&m.unnamed.length?`<div class="note">Some voices are not named yet (${esc(m.unnamed.join(', '))}). Name them under "Who is this?" and summarise again for proper owners.</div>`:''}
+ <h3>${esc(m.title)}</h3><p><b>Purpose:</b> ${esc(m.purpose)} · <b>Venue:</b> ${esc(m.venue||'Not stated')}<br><b>Present:</b> ${esc((m.attendees_present||[]).join(', '))}</p>
+ <h4>Summary</h4><p>${esc(m.summary)}</p>
+ <h4>Topics discussed</h4>${m.topics.map((t,i)=>`<p><b>${i+1}. ${esc(t.topic)}</b> ${tl(t)}</p><ul>${li(t.points||[])}</ul>`).join('')||'<p>Not stated</p>'}
+ <h4>Decisions</h4><ol>${m.decisions.map(x=>`<li>${esc(x.decision)} ${tl(x)}</li>`).join('')||'<li>Not stated</li>'}</ol>
+ <h4>Action items</h4><table class="mom"><tr><th>#</th><th>Action</th><th>Owner</th><th>Due</th><th>How / tracking</th><th>Reports to</th></tr>
+ ${m.actions.map((x,i)=>`<tr><td>${i+1}</td><td>${esc(x.action)} ${tl(x)}</td><td><b>${esc(x.owner)}</b></td><td>${esc(x.due)}</td><td>${esc(x.how)}</td><td>${esc(x.report_to)}</td></tr>`).join('')||'<tr><td colspan=6>Not stated</td></tr>'}</table>
+ <h4>Open issues and risks</h4><ul>${m.open_issues.map(x=>`<li>${esc(x.issue)} (owner: ${esc(x.owner)}) ${tl(x)}</li>`).join('')||'<li>Not stated</li>'}</ul>
+ ${m.parking_lot.length?`<h4>Parking lot</h4><ul>${li(m.parking_lot)}</ul>`:''}
+ <h4>Next meeting</h4><p>When: ${esc(m.next_meeting.when)} · Where: ${esc(m.next_meeting.where)}</p>${m.next_meeting.agenda.length?`<ul>${li(m.next_meeting.agenda)}</ul>`:''}
+ <h4>Conclusion</h4><p>${esc(m.conclusion)}</p></section>`}
+let momText='';async function copyMom(){const r=await j('/api/recordings/'+cur);await navigator.clipboard.writeText(r.mom.markdown);$('#cw').innerHTML='<div class="note okn">Minutes copied. Paste into your email.</div>'}
+async function makeMom(){const r=await j('/api/recordings/'+cur),un=(r.speakers||[]).filter(s=>s.speaker_id==null).length;
+ if(un&&!confirm(`${un} voice(s) in this recording have no name yet, so owners may show as "Participant N (unnamed)".\n\nOK = write the minutes now\nCancel = name them first under "Who is this?"`))return;
+ const rid=cur;await post(`/api/recordings/${rid}/mom`,{engine:$('#momEng').value,language:$('#momLang').value});
+ showOv('mom','Writing the minutes of meeting','Reading the whole conversation. Usually under a minute with Gemini; offline can take several minutes.');
+ const t0=Date.now();const iv=setInterval(async()=>{const x=await j('/api/recordings/'+rid);const done=x.mom&&x.mom.json.created&&new Date(x.mom.json.created)>new Date(t0-5000);
+  const failed=(x.jobs||[]).find(jb=>jb.kind.startsWith('mom:')&&jb.status==='failed');
+  if(done||failed||Date.now()-t0>30*60e3){clearInterval(iv);closeOv();if(failed&&!done)showOv('result','Could not write the minutes: '+(failed.error||''));openRec(rid)}},3000)}
 function seek(o,t){const f=$('#full'),m=$('#trim');if(f){f.currentTime=o;f.play()}else if(m){m.currentTime=t;m.play()}}
 async function proc(w){await post(`/api/recordings/${cur}/process`,{when:w});openRec(cur)}
 async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="note">Translation queued. Reopen the recording in a minute.</div>'}

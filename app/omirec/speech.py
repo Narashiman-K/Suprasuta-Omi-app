@@ -216,12 +216,13 @@ class Cloud:
                         "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
                 try:
                     r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                                   headers={"x-goog-api-key": key}, json=body, timeout=180)
+                                   headers={"x-goog-api-key": key}, json=body,
+                                   timeout=httpx.Timeout(120.0, connect=15.0))
                 except httpx.HTTPError as e:
                     log.warning("gemini network error: %s", e)
                     continue
-                if r.status_code == 404:
-                    continue  # model name not available; try next
+                if r.status_code in (404, 500, 503):
+                    continue  # model not available or busy; try the next one
                 if r.status_code == 429:  # this model's free quota is used up; try the next model
                     limited += 1
                     if limited == len(models):

@@ -20,7 +20,7 @@ from .device import DeviceManager
 from .jobs import Worker
 
 log = logging.getLogger("omirec")
-ALLOWED_FILES = {"original.ogg", "review-full.mp3", "review-trimmed.mp3", "transcript.json", "meta.json"}
+ALLOWED_FILES = {"original.ogg", "review-full.mp3", "review-trimmed.mp3", "transcript.json", "meta.json", "mom.md"}
 
 
 class App:
@@ -138,6 +138,11 @@ class Name(BaseModel):
     name: str
 
 
+class Mom(BaseModel):
+    engine: str = "gemini"
+    language: str = "English"
+
+
 class Target(BaseModel):
     target: str = "English"
 
@@ -243,8 +248,11 @@ def build_api(app: App) -> FastAPI:
             for sg, row in zip(tr["segments"], rows):
                 sg["label"], sg["translation"] = row["label"], row["translation"]
         files = [f for f in ALLOWED_FILES if (Path(r[0]["path"]) / f).exists()]
+        mp = Path(r[0]["path"]) / "mom.json"
+        mom = {"json": __import__("json").loads(mp.read_text(encoding="utf-8")),
+               "markdown": (Path(r[0]["path"]) / "mom.md").read_text(encoding="utf-8")} if mp.exists() else None
         jobs = app.db.q("SELECT kind,status,run_after,error FROM jobs WHERE rec_id=? ORDER BY id DESC LIMIT 5", (rid,))
-        return {"recording": r[0], "transcript": tr, "files": files, "jobs": jobs,
+        return {"recording": r[0], "transcript": tr, "files": files, "jobs": jobs, "mom": mom,
                 "speakers": app.db.q("SELECT label,speaker_id,score,sample_t0,sample_t1 FROM rec_speakers WHERE rec_id=?", (rid,))}
 
     @api.get("/files/{rid}/{name}")
@@ -264,6 +272,39 @@ def build_api(app: App) -> FastAPI:
         app.db.enqueue(rid, kind, when)
         app.db.set_status(rid, "queued" + (" overnight" if w.when == "overnight" else ""))
         return {"ok": True, "run_after": when.isoformat()}
+
+    @api.get("/api/recordings/{rid}/mp3/{kind}")
+    def mp3(rid: str, kind: str):
+        """Download the recording as MP3: 'full' = the whole raw recording, 'trimmed' = silence removed."""
+        from . import audio
+        r = app.db.q("SELECT path, started FROM recordings WHERE id=?", (rid,))
+        if not r or kind not in ("full", "trimmed"):
+            raise HTTPException(404)
+        d = Path(r[0]["path"])
+        f = d / f"review-{kind}.mp3"
+        if not f.exists():
+            if kind == "trimmed":
+                raise HTTPException(404, "Silence-trimmed MP3 not made yet")
+            audio.mp3_from_file(d / "original.ogg", f, app.settings.get("mp3_bitrate", "64k"))
+        name = f"Omi {r[0]['started'].replace('T', ' ').replace(':', '-')}{' (silence removed)' if kind == 'trimmed' else ''}.mp3"
+        return FileResponse(f, media_type="audio/mpeg", filename=name)
+
+    @api.post("/api/recordings/{rid}/open-folder")
+    def open_folder(rid: str):
+        r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
+        if not r:
+            raise HTTPException(404)
+        os.startfile(r[0]["path"])  # opens File Explorer on this PC
+        return {"ok": True}
+
+    @api.post("/api/recordings/{rid}/mom")
+    def mom(rid: str, m: Mom):
+        r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
+        if not r or not (Path(r[0]["path"]) / "transcript.json").exists():
+            raise HTTPException(400, "Transcribe the recording first")
+        lang = (m.language or "English").replace(":", " ").strip()[:30]
+        app.db.enqueue(rid, f"mom:{'offline' if m.engine == 'offline' else 'gemini'}:{lang}", datetime.now())
+        return {"ok": True}
 
     @api.post("/api/recordings/{rid}/translate")
     def translate(rid: str, t: Target):

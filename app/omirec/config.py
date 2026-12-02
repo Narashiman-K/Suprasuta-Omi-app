@@ -41,10 +41,11 @@ DEFAULTS = {
     "asr_model": "openai/whisper-large-v3-turbo",
     "low_confidence": 0.60,
     "cloud_fallback": True,
-    "gemini_models": ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-latest"],
+    "gemini_models": ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.1-flash-lite"],
     "ollama_url": "http://127.0.0.1:11434",
     "translate_model": "translategemma:12b",
     "translate_target": "English",
+    "summary_model": "gemma4:12b",       # offline minutes of meeting (Ollama)
     "port": 8765,
 }
 
@@ -59,6 +60,8 @@ def load_settings() -> dict:
     s = dict(DEFAULTS)
     if SETTINGS_PATH.exists():
         s.update(json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+    # model lists follow the app's tested defaults (Google retires model names over time)
+    s["gemini_models"] = DEFAULTS["gemini_models"]
     return s
 
 
