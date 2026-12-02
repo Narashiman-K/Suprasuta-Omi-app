@@ -24,6 +24,7 @@ os.environ.setdefault("TEMP", str(RUNTIME / "tmp"))
 
 DEFAULTS = {
     "device_address": None,
+    "device_label": "",          # display name in this app only; the pendant itself is not changed
     "auto_connect": True,
     "auto_sync": True,
     "live_capture": True,

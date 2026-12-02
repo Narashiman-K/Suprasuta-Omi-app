@@ -33,6 +33,7 @@ h2 b{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;ba
 button,.btn{position:relative;overflow:hidden;font:inherit;font-weight:600;border:1px solid var(--line);background:var(--raised);color:var(--ink);border-radius:9px;padding:6px 12px;cursor:pointer;transition:box-shadow .15s,border-color .15s,transform .1s;text-decoration:none;display:inline-block}
 button:hover,.btn:hover,input:hover,select:hover{border-color:rgb(var(--glow)/.7);box-shadow:0 0 0 1px rgb(var(--glow)/.35),0 4px 16px rgb(var(--glow)/.35)}
 button:active{transform:translateY(1px)}
+button.mini{padding:2px 8px;font-size:12px;margin-left:6px}
 button.p{background:var(--blue);border-color:var(--blue);color:#fff}
 button:disabled{opacity:.45;pointer-events:none}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}.mute{color:var(--faint);font-size:12.5px}
@@ -103,7 +104,7 @@ window.addEventListener('beforeunload',e=>{if(ovMode==='fw'){e.preventDefault();
 async function status(){try{st=await j('/api/status');}catch(e){return}
  const d=st.device,c=d.recording?'#dc2626':d.syncing?'#d97706':d.connection==='connected'?'#2563eb':'#888';
  $('#pill').style.setProperty('--st',c);$('#pill span').textContent=(d.recording?'Recording':d.syncing?'Syncing':d.connection)+(d.battery!=null?' · battery '+d.battery+'%':'');
- $('#dev').innerHTML=st.address?`Remembered: <b>${esc(st.info.model||'Omi')}</b> (${esc(st.address)})<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
+ $('#dev').innerHTML=st.address?`Remembered: <b>${esc(st.settings.device_label||st.info.model||'Omi')}</b> <button class="mini" onclick="renameDev()" title="Rename in this app only">✎ Rename</button><br><span class="mute">${esc(st.info.model||'Omi')} · ${esc(st.address)}</span><br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
  $('#pick').style.display=st.address?'none':'flex';$('#forget').style.display=st.address?'':'none';$('#auto').checked=st.autostart;
  $('#msg').textContent=d.message||'';$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
  const ac=st.settings.auto_connect;$('#connBtn').textContent=ac?'Disconnect (use phone)':'Connect pendant';$('#connBtn').className=ac?'':'p';$('#liveBtn').disabled=!ac;
@@ -120,6 +121,9 @@ async function status(){try{st=await j('/api/status');}catch(e){return}
 async function scan(){showOv('scan','Looking for your Omi pendant','Keep it close, with the phone app closed');try{const r=await post('/api/device/scan');
  $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found.'}finally{closeOv()}}
 async function use(a){await post('/api/device/use',{address:a});$('#found').textContent=''}
+async function renameDev(){const cur=st.settings.device_label||st.info.model||'Omi';
+ const n=prompt('Name shown for this pendant in this app only.\nThe pendant\'s own name is not changed.',cur);if(n===null)return;
+ await post('/api/settings',{device_label:n.trim()});status()}
 async function toggleConn(){const on=!st.settings.auto_connect;if(!on&&!confirm('Disconnect the pendant so your phone can use it? Recording on this laptop stops until you press Connect.'))return;
  await post('/api/device/connect/'+(on?'on':'off'));status()}
 async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
