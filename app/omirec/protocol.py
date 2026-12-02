@@ -223,3 +223,59 @@ def parse_record_frames(record: bytes) -> list[bytes]:
         frames.append(bytes(audio[off + 1 : off + 1 + size]))
         off += size + 1
     return frames
+
+
+# ---------------------------------------------------------------- robust record stream
+EARLIEST_TS = 1704067200  # 1 Jan 2024: anything earlier is not a real recording time
+
+
+def record_ok(rec: bytes, toc: int | None, now: float) -> tuple[bool, list[bytes]]:
+    """A ring record is believable when its time is sane and its Opus frames share the stream's TOC byte."""
+    raw = int.from_bytes(rec[0:4], "big")
+    if not raw & TIMESTAMP_UPTIME_FLAG and not (EARLIEST_TS <= raw <= now + 86400):
+        return False, []
+    frames = parse_record_frames(rec)
+    if not frames:
+        return not any(rec[4:]), []  # an all-zero (padding) record is fine but empty
+    if toc is not None and any(f[0] != toc for f in frames):
+        return False, []
+    return True, frames
+
+
+class RobustReassembler:
+    """Rebuilds 444-byte records and recovers if a Bluetooth chunk was lost: a record that fails
+    record_ok() makes it search forward for the next point where two records in a row check out."""
+
+    def __init__(self, now: float, size: int = RECORD_SIZE):
+        self.size, self.now = size, now
+        self.buf = bytearray()
+        self.toc: int | None = None
+        self.resyncs = 0
+        self.skipped_bytes = 0
+
+    def _ok(self, off: int) -> tuple[bool, list[bytes]]:
+        return record_ok(bytes(self.buf[off:off + self.size]), self.toc, self.now)
+
+    def append(self, chunk: bytes) -> list[tuple[bytes, list[bytes]]]:
+        self.buf.extend(chunk)
+        out = []
+        n = self.size
+        while len(self.buf) >= n:
+            ok, frames = self._ok(0)
+            if ok:
+                if self.toc is None and frames:
+                    self.toc = frames[0][0]
+                out.append((bytes(self.buf[:n]), frames))
+                del self.buf[:n]
+                continue
+            if len(self.buf) < 3 * n:
+                break  # wait for more bytes before deciding where the next record starts
+            for k in range(1, len(self.buf) - 2 * n + 1):
+                if self._ok(k)[0] and self._ok(k + n)[0]:
+                    break
+            else:
+                k = len(self.buf) - 2 * n
+            self.resyncs += 1
+            self.skipped_bytes += k
+            del self.buf[:k]
+        return out

@@ -18,7 +18,8 @@ GAP_NEW_RECORDING_S = 600  # a gap this long in offline audio starts a new recor
 
 
 class DeviceManager:
-    def __init__(self, settings: dict, on_closed: Callable[[dict, Path], None], on_state: Callable[[], None]):
+    def __init__(self, settings: dict, on_closed: Callable[[dict, Path], None], on_state: Callable[[], None], db=None):
+        self.db = db
         self.s = settings
         self.on_closed = on_closed
         self.on_state = on_state
@@ -251,67 +252,82 @@ class DeviceManager:
         if info.dropped:
             log.warning("pendant reports %s dropped packets", info.dropped)
         expected = info.write_seq - info.read_seq
-        self._set(sync_progress=f"Downloading {expected} blocks from pendant")
-        await c.write_gatt_char(cmd_char, P.encode_read(info.read_seq), response=True)
-
-        asm = P.RecordReassembler(info.packet_size or P.RECORD_SIZE)
-        writers: list[RecordingWriter] = []
-        w: RecordingWriter | None = None
-        last_ts = 0
-        records = 0
-        begin = None
-        done = None
-        while True:
-            v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
-            if v is None:
-                raise RuntimeError("transfer stalled (no data for 20 s)")
-            op = v[0]
-            if op == P.NOTIFY_READ_BEGIN:
-                begin = P.parse_read_begin(v)
-                if begin and begin[0] != info.read_seq:
-                    raise RuntimeError("pendant started at an unexpected position")
-                if begin:
-                    expected = begin[1] or expected
-                continue
-            if op == P.NOTIFY_ACK:
-                if len(v) > 1 and v[1] != 0:
-                    raise RuntimeError(f"pendant rejected read (status {v[1]})")
-                continue
-            if op == P.NOTIFY_DONE:
-                done = P.parse_done(v)
+        import hashlib
+        seen = {r["k"] for r in self.db.q("SELECT k FROM ring_seen")} if self.db else set()
+        covered: set[str] = set()
+        metas, problems, done, records = [], [], None, 0
+        for attempt in (1, 2):
+            self._set(sync_progress=f"Downloading {expected} blocks from pendant" + (" (second pass)" if attempt == 2 else ""))
+            await c.write_gatt_char(cmd_char, P.encode_read(info.read_seq), response=True)
+            asm = P.RobustReassembler(time.time(), info.packet_size or P.RECORD_SIZE)
+            writers: list[tuple[RecordingWriter, list[str]]] = []
+            w, keys, last_ts, records, done, dup = None, None, 0, 0, None, {}
+            while True:
+                v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
+                if v is None:
+                    raise RuntimeError("transfer stalled (no data for 20 s)")
+                op = v[0]
+                if op == P.NOTIFY_READ_BEGIN:
+                    b = P.parse_read_begin(v)
+                    if b and b[0] != info.read_seq:
+                        raise RuntimeError("pendant started at an unexpected position")
+                    if b and b[1]:
+                        expected = b[1]
+                    continue
+                if op == P.NOTIFY_ACK:
+                    if len(v) > 1 and v[1] != 0:
+                        raise RuntimeError(f"pendant rejected read (status {v[1]})")
+                    continue
+                if op == P.NOTIFY_DONE:
+                    done = P.parse_done(v)
+                    break
+                for rec, frames in asm.append(v[1:]):
+                    records += 1
+                    h = hashlib.sha1(rec).hexdigest()
+                    dup[h] = dup.get(h, 0) + 1
+                    key = f"{h}#{dup[h]}"  # identical silent blocks stay distinct by their order
+                    covered.add(key)
+                    if key in seen:
+                        continue  # already saved by an earlier sync: never save twice
+                    ts = P.record_timestamp(rec)
+                    if w is None or (ts and last_ts and ts - last_ts > GAP_NEW_RECORDING_S):
+                        if w:
+                            writers.append((w, keys))
+                        started = datetime.fromtimestamp(ts) if ts and status.rtc_valid else datetime.now()
+                        w, keys = RecordingWriter("pendant", self.codec, self.info, started), []
+                        w.extra["ring_start_seq"] = info.read_seq + records - 1
+                    if ts:
+                        last_ts = ts
+                    w.raw(KIND_RING, rec)
+                    for f in frames:
+                        w.frame(f)
+                    keys.append(key)
+                    if records % 200 == 0:
+                        self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
+                                  sync_pct=min(99, records * 100 // max(1, expected)))
+            if w:
+                writers.append((w, keys))
+            for x, ks in writers:
+                m = x.close()
+                ok, why = (True, "no audio in these blocks") if m["frames"] == 0 else \
+                    verify_playable(x.dir / "original.ogg", m["duration_s"])
+                m["verified"], m["verify_note"] = ok, why
+                if ok:
+                    for k in ks:
+                        self.db.x("INSERT OR IGNORE INTO ring_seen(k, rec_id) VALUES(?,?)", (k, m["id"]))
+                    seen.update(ks)
+                else:
+                    problems.append(f"{m['id']}: {why}")
+                metas.append((m, x))
+            if asm.resyncs:
+                log.warning("sync pass %s: %s damaged spots recovered (%s bytes lost)", attempt, asm.resyncs, asm.skipped_bytes)
+            if not done or done[0] != 0:
+                raise RuntimeError(f"pendant reported an incomplete transfer ({done})")
+            expected = done[1] - info.read_seq
+            if len(covered) >= expected or asm.resyncs == 0:
                 break
-            for rec in asm.append(v[1:]):
-                ts = P.record_timestamp(rec)
-                if w is None or (ts and last_ts and ts - last_ts > GAP_NEW_RECORDING_S):
-                    if w:
-                        writers.append(w)
-                    started = datetime.fromtimestamp(ts) if ts and status.rtc_valid else datetime.now()
-                    w = RecordingWriter("pendant", self.codec, self.info, started)
-                    w.extra["ring_start_seq"] = info.read_seq + records
-                if ts:
-                    last_ts = ts
-                w.raw(KIND_RING, rec)
-                for f in P.parse_record_frames(rec):
-                    w.frame(f)
-                records += 1
-                if records % 200 == 0:
-                    self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
-                              sync_pct=min(99, records * 100 // max(1, expected)))
-        if w:
-            writers.append(w)
-        metas = [x.close() for x in writers]
-        if not done or done[0] != 0:
-            raise RuntimeError(f"pendant reported an incomplete transfer ({done})")
-        problems = []
-        if asm.pending:
-            problems.append(f"{asm.pending} stray bytes at the end")
-        if records != (done[1] - info.read_seq):
-            problems.append(f"received {records} blocks, pendant says {done[1] - info.read_seq}")
-        for m, x in zip(metas, writers):
-            ok, why = verify_playable(x.dir / "original.ogg", m["duration_s"])
-            m["verified"], m["verify_note"] = ok, why
-            if not ok:
-                problems.append(f"{m['id']}: {why}")
+        if len(covered) < expected:
+            problems.append(f"{expected - len(covered)} of {expected} blocks were damaged in transfer; they stay on the pendant")
         cleared = False
         if not problems:
             use_id = info.ring_id if (info.caps & P.CAP_RING_ID and info.ring_id is not None) else None
@@ -321,11 +337,19 @@ class DeviceManager:
             if not cleared:
                 problems.append("pendant did not confirm freeing the space; audio stays on the pendant")
         from .archive import write_meta
-        for m, x in zip(metas, writers):
+        for m, x in metas:
             m["pendant_cleared"] = cleared
             m["sync_problems"] = problems
             write_meta(x.dir, m)
-            self.on_closed(m, x.dir)
+            if m["frames"] > 0:
+                self.on_closed(m, x.dir)
+            else:
+                try:
+                    from send2trash import send2trash
+                    send2trash(str(x.dir))
+                except Exception:
+                    pass
+        records = len(covered)
         msg = (f"Synced {len(metas)} recording(s), {records} blocks. "
                + ("Pendant space freed." if cleared else "Pendant NOT cleared: " + "; ".join(problems)))
         self._set(message=msg)

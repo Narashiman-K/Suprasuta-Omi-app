@@ -18,7 +18,8 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .fwh{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--soft);font-size:12.5px}
 .fwh .ok{color:var(--ok);font-weight:600}.fwh .up{color:var(--accent);font-weight:600}
 #cw:empty{display:none}
-.c-list .body{max-height:330px;overflow:auto;padding-right:4px}
+.c-list .body{max-height:calc(100vh - 170px);overflow:auto;padding-right:4px}
+@media(max-width:1200px){.c-list .body{max-height:420px}}
 .pctl{display:inline-flex;align-items:center;gap:6px;margin-left:10px;text-transform:none}
 .vol{width:80px;accent-color:var(--accent);padding:0;border:0;background:none}.vol:hover{box-shadow:none}
 .rrow{display:flex;gap:8px;align-items:center;justify-content:space-between}.ract{display:flex;gap:6px;flex:none}
@@ -50,7 +51,9 @@ h2.hd{cursor:pointer;user-select:none}
  #ov .box{padding:20px 16px}button,.btn{padding:8px 12px}
 }
 .work{display:block;text-align:right;color:var(--faint);font-size:12px;margin-top:10px;min-height:16px}
-main{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:18px;padding:18px 22px;align-items:start}
+main{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr) minmax(280px,360px);gap:18px;padding:18px 22px;align-items:start}
+.col-r{position:sticky;top:70px}
+@media(max-width:1200px){main{grid-template-columns:minmax(280px,340px) minmax(0,1fr)}.col-r{grid-column:1/-1;position:static}}
 @media(max-width:900px){main{grid-template-columns:1fr}}
 .col{display:flex;flex-direction:column;gap:18px}
 .card{--el:#3b82c4;position:relative;overflow:hidden;border:1px solid color-mix(in oklab,var(--el) 35%,var(--line));border-top:4px solid var(--el);
@@ -110,8 +113,9 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 
 </div><div class="col">
 <div id="cw"></div>
-<section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
+
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
+</div><div class="col col-r"><section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
 </div></main>
 <div id="aiDlg" class="dlg" onclick="if(event.target===this)closeAI()"><div class="dbox card c-detail">
  <h2><b>🤖</b>Connect to AI<span class="corner">Used for minutes of meeting and translation</span><button class="mini" style="margin-left:10px" onclick="closeAI()">✕</button></h2>

@@ -84,3 +84,31 @@ def test_time_map_snaps_to_next_part():
     assert to_original(8.9, tmap) == 26.8          # turn starting just before a cut
     assert abs(to_original(10.0, tmap) - 27.8) < 1e-9
     assert to_original(9.1, tmap, "end") == 11.5   # turn ending just after a cut
+
+
+def _rec(ts, payload_seed):
+    frames = [bytes([0xB8]) + bytes([payload_seed, i]) * 30 for i in range(5)]
+    body = b"".join(bytes([len(f)]) + f for f in frames)
+    return struct.pack(">I", ts) + body + bytes(440 - len(body))
+
+
+def test_robust_reassembler_recovers_from_lost_chunk():
+    now = 1796200000
+    recs = [_rec(now - 100 + i, i) for i in range(12)]
+    stream = b"".join(recs)
+    lost = stream[:3 * 444 + 100] + stream[3 * 444 + 300:]   # 200 bytes of record 3 never arrive
+    r = P.RobustReassembler(now)
+    out = []
+    for i in range(0, len(lost), 180):
+        out += r.append(lost[i:i + 180])
+    got = [rec for rec, _ in out]
+    assert got[:3] == recs[:3]            # before the damage: exact
+    assert got[-8:] == recs[4:]           # after the damage: back in step, nothing garbled
+    assert r.resyncs >= 1 and all(P.record_ok(g, 0xB8, now)[0] for g in got)
+
+
+def test_record_ok_rejects_garbage_times():
+    now = 1796200000
+    assert P.record_ok(_rec(now, 1), 0xB8, now)[0]
+    assert not P.record_ok(_rec(893283606, 1), 0xB8, now)[0]   # 1998
+    assert not P.record_ok(_rec(now + 10 ** 8, 1), 0xB8, now)[0]  # 2029+

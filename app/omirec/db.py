@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS rec_speakers(
   rec_id TEXT, label TEXT, speaker_id INTEGER, score REAL, sample_t0 REAL, sample_t1 REAL, emb BLOB,
   PRIMARY KEY(rec_id, label));
 CREATE TABLE IF NOT EXISTS voice_samples(id INTEGER PRIMARY KEY, speaker_id INTEGER, emb BLOB, rec_id TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS ring_seen(k TEXT PRIMARY KEY, rec_id TEXT);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY, rec_id TEXT, kind TEXT, status TEXT, run_after TEXT,
   attempts INTEGER DEFAULT 0, error TEXT, updated TEXT);

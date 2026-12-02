@@ -30,7 +30,7 @@ class App:
         self.keys = config.load_keys()
         self.db = DB()
         self.tray = None
-        self.device = DeviceManager(self.settings, self.on_recording_closed, self.on_state)
+        self.device = DeviceManager(self.settings, self.on_recording_closed, self.on_state, self.db)
         # fast lane (MP3s, silence removal) never waits behind a long transcription
         self.fast = Worker(self.db, lambda: self.settings, self.keys, self.on_state, kinds=("prepare",))
         self.worker = Worker(self.db, lambda: self.settings, self.keys, self.on_state, exclude=("prepare",))
