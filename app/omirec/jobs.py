@@ -69,6 +69,9 @@ class Worker(threading.Thread):
             m.update(info)
             write_meta(d, m)
             self.db.x("UPDATE recordings SET speech_s=?, status='ready' WHERE id=?", (info["speech_s"], rid))
+            if info["speech_s"] < 0.5:  # nothing said: keep the audio, skip transcription
+                self.db.set_status(rid, "no speech")
+                return
             when = datetime.now() if s.get("default_processing") == "now" else next_overnight(s.get("overnight_hour", 1))
             self.db.enqueue(rid, "transcribe", when)
             self.db.set_status(rid, "queued for transcription")
