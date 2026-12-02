@@ -44,6 +44,7 @@ Last updated: 2 December 2026
 | 35 | Release naming | N-<MM>-<YYYY>-<major>.<minor>, e.g. N-12-2026-1.2; next minor N-<month>-<year>-1.3, majors 2.0, 3.0. N is the logo; month/year of release, two-digit month. A plain numeric version (1.2.0) is kept inside the app for app stores. Git tags use the release name. |
 | 36 | Deleting | Delete moves the whole recording folder to the Windows Recycle Bin (restorable); "🗑 silent" clears every no-speech recording at once. |
 | 37 | Noise removal | On by default for the MP3 listening copies: high-pass 70 Hz, RNNoise speech denoise, FFT hiss/hum removal, speech loudness levelling (ffmpeg). Measured on a real recording: noise floor -38 dB to -57.5 dB. The original and the audio used for transcription stay untouched (denoising can hurt recognition accuracy). "MP3 (raw)" gives the uncleaned recording. If cleaning fails, the app falls back to plain MP3s and never shows a crash dialog. |
+| 38 | Web version | Static site, no server: https://omi-notemaker.suprasuta.in (Vercel, connected to the public repo Narashiman-K/suprasuta-omi-webapp). Recordings and encrypted keys stay in the visitor's browser. Transcription via Gemini (speaker labels) or Groq Whisper; minutes via any AI including local Ollama. Portable to Azure/AWS/Google/Oracle by uploading the files and copying the headers. Tested by the owner in Edge on 2 Dec 2026 (pendant, recording, playback, Gemini transcription). |
 
 ## Open questions
 
