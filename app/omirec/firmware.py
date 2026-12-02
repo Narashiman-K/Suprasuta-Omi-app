@@ -45,6 +45,20 @@ def check(info: dict) -> dict:
             "update_available": _v(latest) > _v(info.get("firmware", "0"))}
 
 
+def check_installable(chk: dict) -> dict:
+    """Downloads the package (small) and decides up front whether this app can install it."""
+    if not chk.get("update_available"):
+        return chk
+    try:
+        read_package(download(chk["zip_url"]))
+        chk.update(installable=True, reason="")
+    except UnsupportedPackage as e:
+        chk.update(installable=False, reason=str(e))
+    except Exception as e:
+        chk.update(installable=False, reason=f"Could not check the package: {e}")
+    return chk
+
+
 def download(url: str) -> Path:
     if not url.startswith("https://github.com/BasedHardware/omi/releases/download/"):
         raise ValueError("refusing a firmware package that is not from the official Omi releases")

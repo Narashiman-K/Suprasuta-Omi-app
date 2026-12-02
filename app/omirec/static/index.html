@@ -1,84 +1,151 @@
 <!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8"><title>Suprasūtā Omi Recorder</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="/static/logo.png">
 <style>
-:root{--bg:#f7f7f5;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#e4e4e0;--acc:#2563eb;--red:#dc2626;--amb:#d97706}
-@media(prefers-color-scheme:dark){:root{--bg:#141416;--card:#1d1d20;--ink:#ececef;--mute:#9a9aa2;--line:#2e2e33}}
-*{box-sizing:border-box}body{margin:0;font:14px/1.5 "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0}
-h1{font-size:16px;margin:0 12px 0 0}.dot{width:10px;height:10px;border-radius:50%;display:inline-block;background:#888;margin-right:6px}
-main{display:grid;grid-template-columns:340px 1fr;gap:16px;padding:16px 20px}
-section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:0 0 10px}
-button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:5px 10px;cursor:pointer}
-button.p{background:var(--acc);color:#fff;border-color:var(--acc)}button:disabled{opacity:.5}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.mute{color:var(--mute);font-size:12px}
-.rec{padding:8px;border-radius:7px;cursor:pointer;border:1px solid transparent}.rec:hover,.rec.on{border-color:var(--line);background:var(--bg)}
-.seg{display:grid;grid-template-columns:70px 120px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer}
-.seg .who{font-weight:600}.low{border-left:3px solid var(--amb);padding-left:6px}.tr{color:var(--mute);font-style:italic}
-audio{width:100%;margin:4px 0}input,select{font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
-.warn{background:#fff4e5;color:#7a4a00;border:1px solid #f3c27a;border-radius:8px;padding:8px;margin-bottom:10px}
+/* Card theme from Suprasūtā Astrology ("The day for each rashi"): hued top edge, colour wash,
+   lift with a coloured glow. Backlight from Markdown Notes: soft orange glow that follows the mouse. */
+:root{--ink:#15171f;--soft:#4b5262;--faint:#7b8496;--paper:#f6f7fb;--raised:#fff;--line:#e3e7f0;
+ --accent:#c2620f;--accent2:#5b4cc4;--blue:#2563eb;--glow:255 140 40;--ok:#0f7a4f;--bad:#b1362a;
+ --shadow-sm:0 1px 2px rgb(21 23 31/6%);--radius:14px;--sans:ui-sans-serif,system-ui,"Segoe UI",Roboto,sans-serif}
+@media(prefers-color-scheme:dark){:root{--ink:#e9ebf2;--soft:#b3b9c7;--faint:#8a92a3;--paper:#0f1117;--raised:#181b24;--line:#2a2f3c}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 var(--sans);background:var(--paper);color:var(--ink)}
+header{display:flex;gap:14px;align-items:center;padding:10px 22px;background:var(--raised);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:3px 11px;border-radius:999px;background:color-mix(in oklab,var(--st) 14%,transparent);color:var(--st);font-weight:600;font-size:13px;--st:#888}
+.pill i{width:9px;height:9px;border-radius:50%;background:var(--st)}
+.work{color:var(--faint);font-size:12.5px;margin-left:auto}
+main{display:grid;grid-template-columns:minmax(300px,380px) 1fr;gap:18px;padding:18px 22px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.col{display:flex;flex-direction:column;gap:18px}
+.card{--el:#3b82c4;position:relative;overflow:hidden;border:1px solid color-mix(in oklab,var(--el) 35%,var(--line));border-top:4px solid var(--el);
+ border-radius:var(--radius);padding:14px 16px 16px;background:linear-gradient(160deg,color-mix(in oklab,var(--el) 16%,var(--raised)) 0%,var(--raised) 70%);
+ box-shadow:var(--shadow-sm);transition:transform .14s ease,box-shadow .14s ease}
+.card:hover{transform:translateY(-2px);box-shadow:0 6px 18px color-mix(in oklab,var(--el) 25%,transparent)}
+.lit::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .2s;
+ background:radial-gradient(260px circle at var(--mx,50%) var(--my,50%),rgb(var(--glow)/.16),transparent 65%)}
+.lit:hover::before{opacity:1}
+.card>*{position:relative}
+.c-pendant{--el:#3b82c4}.c-fw{--el:#e0612b}.c-who{--el:#3f9a4a}.c-list{--el:#1f9a96}.c-detail{--el:#5b4cc4}
+h2{display:flex;align-items:center;gap:9px;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:var(--soft);margin:0 0 10px}
+h2 b{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--el);color:#fff;font-size:14px;letter-spacing:0}
+button,.btn{position:relative;overflow:hidden;font:inherit;font-weight:600;border:1px solid var(--line);background:var(--raised);color:var(--ink);border-radius:9px;padding:6px 12px;cursor:pointer;transition:box-shadow .15s,border-color .15s,transform .1s;text-decoration:none;display:inline-block}
+button:hover,.btn:hover,input:hover,select:hover{border-color:rgb(var(--glow)/.7);box-shadow:0 0 0 1px rgb(var(--glow)/.35),0 4px 16px rgb(var(--glow)/.35)}
+button:active{transform:translateY(1px)}
+button.p{background:var(--blue);border-color:var(--blue);color:#fff}
+button:disabled{opacity:.45;pointer-events:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}.mute{color:var(--faint);font-size:12.5px}
+input,select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--raised);color:var(--ink);transition:box-shadow .15s,border-color .15s}
+label.chk{display:inline-flex;gap:6px;align-items:center;color:var(--soft);cursor:pointer;padding:4px 8px;border-radius:8px}
+label.chk:hover{box-shadow:0 0 0 1px rgb(var(--glow)/.35),0 4px 16px rgb(var(--glow)/.3)}
+.rec{position:relative;overflow:hidden;padding:9px 11px;border-radius:10px;cursor:pointer;border:1px solid var(--line);background:var(--raised);margin:7px 0;transition:box-shadow .15s,border-color .15s,transform .12s}
+.rec:hover,.rec.on{border-color:rgb(var(--glow)/.6);box-shadow:0 4px 16px rgb(var(--glow)/.28);transform:translateY(-1px)}
+.rec.on{border-left:4px solid var(--el)}
+.seg{position:relative;display:grid;grid-template-columns:72px 130px 1fr;gap:10px;padding:8px 8px;border-radius:9px;cursor:pointer;border-bottom:1px solid var(--line);transition:background .15s,box-shadow .15s}
+.seg:hover{background:color-mix(in oklab,var(--el) 8%,transparent);box-shadow:0 2px 12px rgb(var(--glow)/.22)}
+.who{font-weight:700;color:var(--el)}.low{border-left:3px solid #d97706}.tr{color:var(--soft);font-style:italic;margin-top:3px}
+audio{width:100%;margin:4px 0 8px}
+.note{border-radius:10px;padding:9px 12px;margin:8px 0;font-size:13px;background:color-mix(in oklab,#d97706 14%,var(--raised));border:1px solid color-mix(in oklab,#d97706 45%,var(--line))}
+.okn{background:color-mix(in oklab,var(--ok) 12%,var(--raised));border-color:color-mix(in oklab,var(--ok) 40%,var(--line))}
+/* blocking overlay with the Suprasūtā loader */
+#ov{position:fixed;inset:0;z-index:50;display:none;place-items:center;background:rgb(10 12 20/.62);backdrop-filter:blur(4px) grayscale(.6)}
+#ov.show{display:grid}
+#ov .box{width:min(420px,90vw);text-align:center;background:var(--raised);border-radius:18px;padding:26px 26px 22px;border-top:4px solid var(--accent);box-shadow:0 20px 60px rgb(0 0 0/.45),0 0 40px rgb(var(--glow)/.25)}
+#ov img{width:110px;height:132px}
+#ovMsg{font-weight:650;margin:10px 0 4px}#ovSub{color:var(--faint);font-size:12.5px;min-height:18px}
+.bar{height:10px;border-radius:99px;background:var(--line);overflow:hidden;margin:14px 0 6px}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--accent));transition:width .4s}
+#ovPct{font-size:22px;font-weight:700;color:var(--accent)}
 </style></head><body>
-<header><h1>Suprasūtā Omi Recorder</h1><span id="hdr"><span class="dot"></span>…</span><span class="mute" id="work"></span></header>
-<main><div>
-<section><h2>Pendant</h2>
+<header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="pill" id="pill"><i></i><span>…</span></span><span class="work" id="work"></span></header>
+<main><div class="col">
+<section class="card c-pendant lit"><h2><b>◉</b>Pendant</h2>
  <div id="dev" class="mute">Loading…</div>
  <div class="row" id="pick" style="display:none"><button onclick="scan()">Find pendant</button><span id="found"></span></div>
- <div class="row"><label class="mute"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label>
- <button id="forget" onclick="if(confirm('Forget this pendant?'))post('/api/device/forget')">Forget pendant</button></div>
  <div class="row"><button class="p" id="liveBtn" onclick="toggleLive()">Start recording</button><button onclick="sync()">Sync pendant storage</button></div>
+ <div class="row"><button id="connBtn" onclick="toggleConn()">Disconnect (use phone)</button></div>
+ <div class="row"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label>
+ <button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
  <div id="msg" class="mute"></div></section>
-<section><h2>Firmware</h2><div id="fw" class="mute">Connect the pendant to check.</div>
- <div class="row"><button onclick="fwCheck()">Check for update</button><button id="fwBtn" class="p" style="display:none" onclick="fwUpdate()">Update firmware</button></div>
- <div id="fwMsg" class="mute"></div></section>
-<section><h2>Who is this?</h2><div id="unknown" class="mute">No unnamed voices.</div></section>
-<section><h2>Recordings</h2><div id="list" class="mute">None yet.</div></section>
-</div><div>
+<section class="card c-fw lit"><h2><b>⟳</b>Firmware</h2><div id="fw" class="mute">Connect the pendant, then check.</div>
+ <div class="row"><button onclick="fwCheck()">Check for update</button><button id="fwBtn" class="p" style="display:none" onclick="fwUpdate()">Update firmware</button></div></section>
+<section class="card c-who lit"><h2><b>?</b>Who is this?</h2><div id="unknown" class="mute">No unnamed voices.</div></section>
+<section class="card c-list lit"><h2><b>≡</b>Recordings</h2><div id="list" class="mute">None yet.</div></section>
+</div><div class="col">
 <div id="cw"></div>
-<section id="detail"><h2>Recording</h2><p class="mute">Choose a recording on the left.</p></section>
+<section class="card c-detail lit" id="detail"><h2><b>♪</b>Recording</h2><p class="mute">Choose a recording on the left.</p></section>
 </div></main>
+<div id="ov" role="alertdialog" aria-live="assertive"><div class="box">
+ <img id="ovImg" src="/static/loader-light.svg" alt="Working">
+ <div id="ovMsg"></div><div id="ovSub"></div>
+ <div id="ovBarWrap"><div class="bar"><i id="ovBar"></i></div><div id="ovPct"></div></div>
+ <div class="row" style="justify-content:center"><button class="p" id="ovOk" style="display:none" onclick="closeOv()">OK</button></div>
+</div></div>
 <script>
-const $=s=>document.querySelector(s);let cur=null,view=localStorage.view||'native',st={};
-const j=(u,o)=>fetch(u,o).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()});
+const $=s=>document.querySelector(s);let cur=null,view=localStorage.view||'native',st={},seenResult=null,ovMode=null;
+const dark=matchMedia('(prefers-color-scheme: dark)');
+function theme(){$('#ovImg').src=`/static/loader-${dark.matches?'dark':'light'}.svg`;$('#logo').src=`/static/logo${dark.matches?'-dark':''}.png`}
+dark.addEventListener('change',theme);theme();
+/* backlight follows the mouse on every card */
+document.addEventListener('pointermove',e=>{const c=e.target.closest('.lit');if(!c)return;const r=c.getBoundingClientRect();
+ c.style.setProperty('--mx',(e.clientX-r.left)+'px');c.style.setProperty('--my',(e.clientY-r.top)+'px')});
+const j=(u,o)=>fetch(u,o).then(async r=>{const b=await r.json().catch(()=>({}));if(!r.ok)throw new Error(b.detail||r.status);return b});
 const post=(u,b)=>j(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
 const esc=s=>(s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const hms=t=>{t=Math.max(0,t|0);return [t/3600|0,(t/60|0)%60,t%60].map(x=>String(x).padStart(2,'0')).join(':')};
+/* overlay: busy (blocking, no close) or result (OK button) */
+function showOv(mode,msg,sub,pct){ovMode=mode;$('#ov').classList.add('show');$('#ovMsg').textContent=msg;$('#ovSub').textContent=sub||'';
+ const hasPct=pct!=null&&mode!=='result';$('#ovBarWrap').style.display=hasPct?'':'none';if(hasPct){$('#ovBar').style.width=pct+'%';$('#ovPct').textContent=pct+'%'}
+ $('#ovOk').style.display=mode==='result'?'':'none';$('#ovImg').style.display=mode==='result'?'none':''}
+function closeOv(){ovMode=null;$('#ov').classList.remove('show')}
+window.addEventListener('beforeunload',e=>{if(ovMode==='fw'){e.preventDefault();e.returnValue=''}});
 async function status(){try{st=await j('/api/status');}catch(e){return}
- const d=st.device,c=d.recording?'var(--red)':d.syncing?'var(--amb)':d.connection==='connected'?'var(--acc)':'#888';
- $('#hdr').innerHTML=`<span class="dot" style="background:${c}"></span>${d.recording?'Recording':d.syncing?'Syncing':d.connection}${d.battery!=null?' · battery '+d.battery+'%':''}`;
- $('#dev').innerHTML=st.address?`Remembered: ${esc(st.info.model||'Omi')} (${esc(st.address)})<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
+ const d=st.device,c=d.recording?'#dc2626':d.syncing?'#d97706':d.connection==='connected'?'#2563eb':'#888';
+ $('#pill').style.setProperty('--st',c);$('#pill span').textContent=(d.recording?'Recording':d.syncing?'Syncing':d.connection)+(d.battery!=null?' · battery '+d.battery+'%':'');
+ $('#dev').innerHTML=st.address?`Remembered: <b>${esc(st.info.model||'Omi')}</b> (${esc(st.address)})<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
  $('#pick').style.display=st.address?'none':'flex';$('#forget').style.display=st.address?'':'none';$('#auto').checked=st.autostart;
- const f=st.firmware;if(f.check){const c=f.check;$('#fw').textContent=c.update_available?`Update available: ${c.current} → ${c.latest}`:`Up to date (${c.current})`;$('#fwBtn').style.display=c.update_available&&!f.busy?'':'none'}
- $('#fwMsg').textContent=f.status||'';
- $('#msg').textContent=(d.sync_progress||'')+' '+(d.message||'');$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
+ $('#msg').textContent=d.message||'';$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
+ const ac=st.settings.auto_connect;$('#connBtn').textContent=ac?'Disconnect (use phone)':'Connect pendant';$('#connBtn').className=ac?'':'p';$('#liveBtn').disabled=!ac;
  $('#work').textContent=st.worker||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
- $('#cw').innerHTML=st.cloud_warning?`<div class="warn">${esc(st.cloud_warning)}</div>`:'';}
-async function fwCheck(){$('#fw').textContent='Checking…';try{await post('/api/firmware/check')}catch(e){$('#fw').textContent='Connect the pendant first.'}status()}
-async function fwUpdate(){const c=st.firmware.check;if(!confirm(`Update pendant firmware ${c.current} → ${c.latest}?\n\nKeep the pendant next to the laptop and on charge. Takes about 3 to 5 minutes. Recording pauses during the update. If anything fails, the pendant keeps its current firmware.`))return;await post('/api/firmware/update');status()}
-async function scan(){$('#found').textContent='Searching…';const r=await post('/api/device/scan');
- $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found. Close the official app or switch off phone Bluetooth.';}
-async function use(a){await post('/api/device/use',{address:a});$('#found').textContent='Saved. Connecting…';}
+ $('#cw').innerHTML=st.cloud_warning?`<div class="note">${esc(st.cloud_warning)}</div>`:'';
+ const f=st.firmware,k=f.check;
+ if(k){if(!k.update_available){$('#fw').innerHTML=`<div class="note okn">Up to date (${esc(k.current)}).</div>`;$('#fwBtn').style.display='none'}
+  else if(k.installable===false){$('#fw').innerHTML=`Update available: <b>${esc(k.current)} → ${esc(k.latest)}</b><div class="note">${esc(k.reason)}</div>`;$('#fwBtn').style.display='none'}
+  else{$('#fw').innerHTML=`Update available: <b>${esc(k.current)} → ${esc(k.latest)}</b>`;$('#fwBtn').style.display=f.busy?'none':''}}
+ if(f.busy)showOv('fw','Updating pendant firmware. Do not close this window.',f.status+' · keep the pendant next to the laptop',f.pct??0);
+ else if(d.syncing)showOv('sync','Copying recordings from the pendant',d.sync_progress||'Keep the pendant close',d.sync_pct??0);
+ else if(ovMode==='fw'||ovMode==='sync')closeOv();
+ if(seenResult===null)seenResult=f.result_id;else if(f.result_id!==seenResult){seenResult=f.result_id;showOv('result',f.result||'Finished')}}
+async function scan(){showOv('scan','Looking for your Omi pendant','Keep it close, with the phone app closed');try{const r=await post('/api/device/scan');
+ $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found.'}finally{closeOv()}}
+async function use(a){await post('/api/device/use',{address:a});$('#found').textContent=''}
+async function toggleConn(){const on=!st.settings.auto_connect;if(!on&&!confirm('Disconnect the pendant so your phone can use it? Recording on this laptop stops until you press Connect.'))return;
+ await post('/api/device/connect/'+(on?'on':'off'));status()}
 async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
-async function sync(){$('#msg').textContent='Syncing…';const r=await post('/api/sync');$('#msg').textContent=r.message}
+async function sync(){showOv('sync','Copying recordings from the pendant','Starting',0);const r=await post('/api/sync').catch(e=>({message:e.message}));closeOv();showOv('result',r.message)}
+async function fwCheck(){showOv('check','Checking for firmware updates','Asking Omi\'s official update service');try{await post('/api/firmware/check')}catch(e){$('#fw').innerHTML=`<div class="note">${esc(e.message)}</div>`}closeOv();status()}
+async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
+ showOv('fw','Updating pendant firmware. Do not close this window.','Starting',0);try{await post('/api/firmware/update')}catch(e){showOv('result',e.message)}}
 async function list(){const r=await j('/api/recordings');if(!r.length)return;
- $('#list').innerHTML=r.map(x=>`<div class="rec ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br><span class="mute">${hms(x.duration_s)} recorded${x.speech_s!=null?' · '+hms(x.speech_s)+' speech':''} · ${esc(x.status)}</span></div>`).join('');
- const u=await j('/api/unknown-voices');$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1})">▶ Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Name" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.';}
+ $('#list').innerHTML=r.map(x=>`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br><span class="mute">${hms(x.duration_s)} recorded${x.speech_s!=null?' · '+hms(x.speech_s)+' speech':''} · ${esc(x.status)}</span></div>`).join('');
+ const u=await j('/api/unknown-voices');$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1})">▶ Play</button><span class="mute">${esc(v.label)} · ${esc(v.started.slice(0,16).replace('T',' '))}</span><input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
 let player=new Audio();function hear(rid,a,b){player.src=`/files/${rid}/review-trimmed.mp3#t=${a},${b}`;player.play()}
 async function nameIt(rid,label,name){if(!name.trim())return;await post(`/api/recordings/${rid}/name`,{label,name});list();if(cur===rid)openRec(rid)}
 async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.recording,T=r.transcript;
- let h=`<h2>${esc(R.started.replace('T',' '))} · ${esc(R.source)}</h2><div class="mute">Status: ${esc(R.status)} ${R.note?'· '+esc(R.note):''}</div>`;
+ let h=`<h2><b>♪</b>${esc(R.started.replace('T',' '))} · ${esc(R.source)}</h2><div class="mute">Status: ${esc(R.status)} ${R.note?'· '+esc(R.note):''}</div>`;
  if(r.files.includes('review-full.mp3'))h+=`<div class="mute">Full recording</div><audio id="full" controls preload="none" src="/files/${id}/review-full.mp3"></audio>`;
  if(r.files.includes('review-trimmed.mp3'))h+=`<div class="mute">Silence removed</div><audio id="trim" controls preload="none" src="/files/${id}/review-trimmed.mp3"></audio>`;
- h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button>
- <select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
- <input id="tgt" value="English" size="9"><button onclick="tr()">Translate</button><a class="mute" href="/files/${id}/original.ogg" download>Original audio</a></div>`;
- if(T){h+=T.note?`<div class="warn">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
-  const tx=view==='roman'?s.roman:view==='both'&&s.roman!==s.text?s.text+'<br><span class="mute">'+esc(s.roman)+'</span>':esc(s.text);
-  return `<div class="seg ${low?'low':''}" onclick="seek(${s.o0},${s.t0})"><span class="mute">${hms(s.o0)}</span><span class="who">${esc(s.label)}</span><span>${view==='roman'?esc(tx):tx}${s.translation&&s.translation!==s.text?'<div class="tr">'+esc(s.translation)+'</div>':''}<div class="mute">${esc(s.lang)} · ${esc(s.engine)}${s.confidence!=null?' · '+Math.round(s.confidence*100)+'%':''}</div></span></div>`}).join('');}
+ h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button></div>
+ <div class="row"><select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
+ <input id="tgt" value="English" size="9"><button onclick="tr()">Translate</button><a class="btn" href="/files/${id}/original.ogg" download>Original audio</a></div>`;
+ if(T){h+=T.note?`<div class="note">${esc(T.note)}</div>`:'';h+=T.segments.map(s=>{const low=s.confidence!=null&&s.confidence<(st.settings?.low_confidence||.6);
+  const tx=view==='roman'?esc(s.roman):view==='both'&&s.roman!==s.text?esc(s.text)+'<br><span class="mute">'+esc(s.roman)+'</span>':esc(s.text);
+  return `<div class="seg ${low?'low':''}" onclick="seek(${s.o0},${s.t0})"><span class="mute">${hms(s.o0)}</span><span class="who">${esc(s.label)}</span><span>${tx}${s.translation&&s.translation!==s.text?'<div class="tr">'+esc(s.translation)+'</div>':''}<div class="mute">${esc(s.lang)} · ${esc(s.engine)}${s.confidence!=null?' · '+Math.round(s.confidence*100)+'%':''}</div></span></div>`}).join('')}
  else h+='<p class="mute">Not transcribed yet.</p>';
- $('#detail').innerHTML=h;$('#view').value=view;list();}
+ $('#detail').innerHTML=h;$('#view').value=view;list()}
 function seek(o,t){const f=$('#full'),m=$('#trim');if(f){f.currentTime=o;f.play()}else if(m){m.currentTime=t;m.play()}}
 async function proc(w){await post(`/api/recordings/${cur}/process`,{when:w});openRec(cur)}
-async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="warn">Translation queued. Reopen the recording in a minute.</div>'}
-status();list();setInterval(status,2000);setInterval(list,15000);
+async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="note">Translation queued. Reopen the recording in a minute.</div>'}
+status();list();setInterval(status,1500);setInterval(list,15000);
 </script></body></html>

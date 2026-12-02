@@ -26,7 +26,7 @@ class DeviceManager:
         self.info: dict = {}
         self.codec: int | None = None
         self.state = {"connection": "disconnected", "recording": False, "syncing": False,
-                      "battery": None, "sync_progress": "", "message": "", "lost_notifications": 0}
+                      "battery": None, "sync_progress": "", "sync_pct": None, "message": "", "lost_notifications": 0}
         self._live: RecordingWriter | None = None
         self._asm = P.FrameAssembler()
         self._live_paused = not settings.get("live_capture", True)
@@ -80,7 +80,8 @@ class DeviceManager:
                 log.warning("session ended: %s", e)
                 self._set(message=f"Connection lost: {e}")
             self._close_live("disconnected")
-            self._set(connection="disconnected", recording=False, syncing=False)
+            self._set(connection="disconnected" if self.s.get("auto_connect", True) else "released",
+                      recording=False, syncing=False)
             await asyncio.sleep(5)
 
     async def _session(self, addr: str):
@@ -111,7 +112,8 @@ class DeviceManager:
             await c.start_notify(P.AUDIO_DATA, self._on_audio)
             if self.s.get("auto_sync", True):
                 asyncio.create_task(self.sync_storage())
-            while not disconnected.is_set() and not self._stop and not self.hold:
+            while (not disconnected.is_set() and not self._stop and not self.hold
+                   and self.s.get("auto_connect", True)):
                 await asyncio.sleep(1)
                 self._maybe_rollover()
         self.client = None
@@ -192,7 +194,7 @@ class DeviceManager:
             self._set(message=f"Sync failed, nothing deleted from pendant: {e}")
             return f"failed: {e}"
         finally:
-            self._set(syncing=False, sync_progress="")
+            self._set(syncing=False, sync_progress="", sync_pct=None)
             for u in (P.STORAGE_DATA, P.STORAGE_CONTROL):
                 try:
                     await self.client.stop_notify(u)
@@ -287,7 +289,8 @@ class DeviceManager:
                     w.frame(f)
                 records += 1
                 if records % 200 == 0:
-                    self._set(sync_progress=f"Downloaded {records} of {expected} blocks")
+                    self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
+                              sync_pct=min(99, records * 100 // max(1, expected)))
         if w:
             writers.append(w)
         metas = [x.close() for x in writers]

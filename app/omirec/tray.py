@@ -27,6 +27,7 @@ class Tray:
             pystray.MenuItem("Open Omi Recorder", lambda: webbrowser.open(url), default=True),
             pystray.MenuItem("Start / pause recording", lambda: actions["toggle"]()),
             pystray.MenuItem("Sync pendant storage now", lambda: actions["sync"]()),
+            pystray.MenuItem("Disconnect / connect pendant (for phone use)", lambda: actions["connect"]()),
             pystray.MenuItem("Quit", lambda: actions["quit"]()),
         )
         self.icon = pystray.Icon("SuprasutaOmi", _icon(COLOURS["off"]), "Omi Recorder: disconnected", m)
@@ -39,6 +40,8 @@ class Tray:
             key, tip = "syncing", "Omi Recorder: syncing pendant"
         elif state.get("connection") == "connected":
             key, tip = "connected", "Omi Recorder: connected, not recording"
+        elif state.get("connection") == "released":
+            key, tip = "off", "Omi Recorder: pendant released for your phone"
         else:
             key, tip = "off", "Omi Recorder: disconnected"
         if key != self.current:

@@ -35,9 +35,9 @@ class App:
         if tray:
             from .tray import Tray
             self.tray = Tray(f"http://127.0.0.1:{self.settings['port']}",
-                             {"toggle": self.toggle_live, "sync": self.sync_from_tray, "quit": self.quit})
+                             {"toggle": self.toggle_live, "sync": self.sync_from_tray, "connect": self.toggle_connect, "quit": self.quit})
         self.loop: asyncio.AbstractEventLoop | None = None
-        self.fw = {"status": "", "check": None, "busy": False}
+        self.fw = {"status": "", "check": None, "busy": False, "pct": None, "result": None, "result_id": 0}
         self.device.on_found = self.remember
 
     def remember(self, address: str):
@@ -48,10 +48,18 @@ class App:
     async def firmware_update(self):
         from . import firmware
         self.fw["busy"] = True
-        say = lambda m: (self.fw.__setitem__("status", m), log.info("firmware: %s", m))
+        import re
+
+        def say(m):
+            self.fw["status"] = m
+            p = re.search(r"(\d+)%", m)
+            self.fw["pct"] = int(p.group(1)) if p else self.fw["pct"]
+            log.info("firmware: %s", m)
+
+        self.fw.update(pct=0, result=None)
         try:
             info = dict(self.device.info)
-            chk = await asyncio.to_thread(firmware.check, info)
+            chk = await asyncio.to_thread(lambda: firmware.check_installable(firmware.check(info)))
             self.fw["check"] = chk
             if not chk.get("update_available"):
                 say(f"Already on the latest released firmware ({chk.get('current')}).")
@@ -64,12 +72,15 @@ class App:
             await asyncio.to_thread(firmware.read_package, z)  # validate before touching the pendant
             await self.device.release_for_update()
             say(await firmware.install(info["address"], z, chk["latest"], say))
+            self.fw["pct"] = 100
         except firmware.UnsupportedPackage as e:
             say(str(e))
         except Exception as e:
             log.exception("firmware update failed")
             say(f"Update stopped: {e}. The pendant keeps its current firmware.")
         finally:
+            self.fw["result"] = self.fw["status"]
+            self.fw["result_id"] += 1
             self.fw["busy"] = False
             self.device.hold = False
 
@@ -83,6 +94,17 @@ class App:
             self.db.set_status(meta["id"], "check needed", meta.get("verify_note"))
         self.db.enqueue(meta["id"], "prepare", datetime.now())
         log.info("recording saved %s (%.1fs)", meta["id"], meta["duration_s"])
+
+    def set_connected(self, on: bool):
+        """Off: let go of the pendant so the phone can connect. Stays off (even after a restart)
+        until Connect is pressed."""
+        self.settings["auto_connect"] = on
+        config.save_settings(self.settings)
+        self.device._set(message="Connecting to pendant" if on else
+                         "Pendant released. Your phone can connect to it now. Press Connect to take it back.")
+
+    def toggle_connect(self):
+        self.set_connected(not self.settings.get("auto_connect", True))
 
     def toggle_live(self):
         self.device.set_live(not self.device.state.get("recording"))
@@ -121,8 +143,10 @@ class Target(BaseModel):
 
 
 def build_api(app: App) -> FastAPI:
+    from fastapi.staticfiles import StaticFiles
     api = FastAPI(title="Suprasuta Omi Recorder")
     static = Path(__file__).parent / "static"
+    api.mount("/static", StaticFiles(directory=static), name="static")
 
     @api.get("/", response_class=HTMLResponse)
     def index():
@@ -150,6 +174,11 @@ def build_api(app: App) -> FastAPI:
         app.quit()
         return {"ok": True}
 
+    @api.post("/api/device/connect/{on}")
+    def connect(on: str):
+        app.set_connected(on == "on")
+        return {"auto_connect": app.settings["auto_connect"]}
+
     @api.post("/api/device/forget")
     def forget():
         app.settings["device_address"] = None
@@ -161,7 +190,8 @@ def build_api(app: App) -> FastAPI:
         from . import firmware
         if not app.device.info:
             raise HTTPException(400, "Pendant not connected")
-        app.fw["check"] = await asyncio.to_thread(firmware.check, dict(app.device.info))
+        info = dict(app.device.info)
+        app.fw["check"] = await asyncio.to_thread(lambda: firmware.check_installable(firmware.check(info)))
         return app.fw["check"]
 
     @api.post("/api/firmware/update")
@@ -170,6 +200,10 @@ def build_api(app: App) -> FastAPI:
             return {"message": "Update already running"}
         if app.device.state.get("connection") != "connected":
             raise HTTPException(400, "Pendant not connected")
+        c = app.fw.get("check") or {}
+        if c.get("installable") is False:
+            raise HTTPException(400, c.get("reason", "This update cannot be installed here"))
+        app.fw.update(busy=True, pct=0, status="Starting update")
         asyncio.create_task(app.firmware_update())
         return {"message": "Update started"}
 
