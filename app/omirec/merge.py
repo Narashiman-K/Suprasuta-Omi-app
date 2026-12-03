@@ -67,8 +67,13 @@ def selection_path(recs: list[dict], fmt: str) -> Path:
     first = min(recs, key=lambda r: r["started"])
     a = datetime.fromisoformat(first["started"])
     b = datetime.fromisoformat(max(recs, key=lambda r: r["started"])["started"])
-    return config.RECORDINGS / day_name(a) / "Merged" / f"{day_name(a)} {a.strftime('%H-%M')} to {b.strftime('%H-%M')} ({len(recs)} recordings).{fmt}"
+    return merged_dir(a) / f"{day_name(a)} {a.strftime('%H-%M')} to {b.strftime('%H-%M')} ({len(recs)} recordings).{fmt}"
 
 
 def day_master_path(day: datetime, fmt: str) -> Path:
-    return config.RECORDINGS / day_name(day) / f"{day_name(day)} master.{fmt}"
+    return merged_dir(day) / f"{day_name(day)} master.{fmt}"
+
+
+def merged_dir(day: datetime) -> Path:
+    """Every merged file of a day (selections and the day master) lives in <day>\\Merged."""
+    return config.RECORDINGS / day_name(day) / "Merged"

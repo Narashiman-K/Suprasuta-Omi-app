@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sys
+import uuid
 import webbrowser
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -405,19 +407,30 @@ def build_api(app: App) -> FastAPI:
 
     @api.post("/api/merge")
     async def merge_sel(m: MergeIn):
-        from . import merge
-        fmt = "mp3" if m.fmt == "mp3" else "m4a"
-        recs = [r for r in (app.db.q("SELECT * FROM recordings WHERE id=?", (i,)) for i in m.ids) if r]
-        recs = [r[0] for r in recs]
-        if len(recs) < 1:
-            raise HTTPException(400, "Choose recordings first")
-        out = merge.selection_path(recs, fmt)
         try:
-            await asyncio.to_thread(merge.merge, recs, out, fmt)
-        except Exception as e:
+            p = await asyncio.to_thread(merge_selection, app, m.ids, "mp3" if m.fmt == "mp3" else "m4a")
+        except ValueError as e:
             raise HTTPException(400, str(e)[:300])
-        os.startfile(out.parent)
-        return {"path": str(out)}
+        os.startfile(p.parent)
+        return {"path": str(p)}
+
+    @api.get("/api/merged")
+    def merged_list():
+        return app.db.q("SELECT * FROM merged ORDER BY started DESC")
+
+    @api.get("/api/merged/{mid}/file")
+    def merged_file(mid: str, dl: int = 0):
+        r = app.db.q("SELECT path FROM merged WHERE id=?", (mid,))
+        if not r or not Path(r[0]["path"]).exists():
+            raise HTTPException(404)
+        p = Path(r[0]["path"])
+        return FileResponse(p, media_type="audio/mp4" if p.suffix == ".m4a" else "audio/mpeg",
+                            filename=p.name if dl else None)
+
+    @api.delete("/api/merged/{mid}")
+    def merged_delete(mid: str):
+        drop_merged(app, mid)
+        return {"ok": True}
 
     @api.post("/api/daymaster")
     async def day_master(x: DayIn):
@@ -496,16 +509,62 @@ def build_api(app: App) -> FastAPI:
     return api
 
 
+def _save_merged(app, recs, out: Path, fmt: str, kind: str):
+    """Write the merged file and list it (one row per file; re-making a file updates its row)."""
+    from . import merge
+    merge.merge(recs, out, fmt, title=out.stem)
+    recs = sorted(recs, key=lambda r: r["started"])
+    old = app.db.q("SELECT id FROM merged WHERE path=?", (str(out),))
+    mid = old[0]["id"] if old else "m-" + uuid.uuid4().hex[:10]
+    app.db.x("INSERT OR REPLACE INTO merged VALUES(?,?,?,?,?,?,?,?,?,?)",
+             (mid, recs[0]["started"][:10], kind, fmt, str(out), json.dumps([r["id"] for r in recs]),
+              recs[0]["started"], recs[-1]["started"], merge._probe_seconds(out), datetime.now().isoformat(timespec="seconds")))
+    log.info("%s written: %s (%d recordings)", kind, out, len(recs))
+    return out
+
+
+def drop_merged(app, mid: str):
+    """Merged files are copies, but they still go to the Recycle Bin rather than being erased."""
+    from send2trash import send2trash
+    r = app.db.q("SELECT path FROM merged WHERE id=?", (mid,))
+    if r and Path(r[0]["path"]).exists():
+        send2trash(r[0]["path"])
+    app.db.x("DELETE FROM merged WHERE id=?", (mid,))
+
+
+def merge_selection(app, ids: list[str], fmt: str) -> Path:
+    """ids can mix recordings and earlier merged files. A merged file stands for its recordings, so adding
+    recordings to it re-makes it from the originals (no quality lost, no recording twice) and the older
+    merged selection is replaced. Day masters are never replaced this way."""
+    from . import merge
+    rec_ids, replaced = [], []
+    for i in ids:
+        if i.startswith("m-"):
+            m = app.db.q("SELECT * FROM merged WHERE id=?", (i,))
+            if m:
+                rec_ids += json.loads(m[0]["parts"] or "[]")
+                if m[0]["kind"] == "selection":
+                    replaced.append(m[0])
+        else:
+            rec_ids.append(i)
+    recs = [r[0] for r in (app.db.q("SELECT * FROM recordings WHERE id=?", (i,)) for i in dict.fromkeys(rec_ids)) if r]
+    if len(recs) < 2:
+        raise ValueError("Choose at least two recordings (or a merged file and more recordings)")
+    out = merge.selection_path(recs, fmt)
+    _save_merged(app, recs, out, fmt, "selection")
+    for m in replaced:
+        if m["path"] != str(out):
+            drop_merged(app, m["id"])
+    return out
+
+
 def make_day_master(app, day: str, fmt: str):
-    """All recordings of one day with speech, merged into '<day> master.<fmt>'."""
+    """All recordings of one day with speech, merged into 'Merged\\<day> master.<fmt>'."""
     from . import merge
     recs = app.db.q("SELECT * FROM recordings WHERE substr(started,1,10)=? AND COALESCE(speech_s,0) >= 0.5", (day,))
     if not recs:
         return None
-    out = merge.day_master_path(datetime.fromisoformat(day), fmt)
-    merge.merge(recs, out, fmt, title=out.stem)
-    log.info("day master written: %s (%d recordings)", out, len(recs))
-    return out
+    return _save_merged(app, recs, merge.day_master_path(datetime.fromisoformat(day), fmt), fmt, "master")
 
 
 async def day_master_loop(app):

@@ -23,6 +23,7 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .pctl{display:inline-flex;align-items:center;gap:6px;margin-left:10px;text-transform:none}
 .vol{width:80px;accent-color:var(--accent);padding:0;border:0;background:none}.vol:hover{box-shadow:none}
 .dayhdr{display:flex;align-items:center;gap:8px;margin:12px 2px 4px;font-size:13px}.dayhdr .mute{margin-right:auto}
+.rec.merged{border-left:3px solid var(--accent)}
 .sel{width:16px;height:16px;accent-color:var(--accent);flex:none}
 .rrow{display:flex;gap:8px;align-items:center;justify-content:space-between}.ract{display:flex;gap:6px;flex:none}
 .vsep{width:1px;height:18px;background:var(--line)}
@@ -214,10 +215,11 @@ async function fwCheck(){showOv('check','Checking for firmware updates','Asking 
  if(err)showOv('result',err);else if(k&&k.update_available&&k.installable===false)showOv('result',`Firmware ${k.latest} is available. ${k.reason}`);else if(k&&!k.update_available)showOv('result',`Your pendant is up to date (firmware ${k.current}).`);status()}
 async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
  showOv('fw','Updating pendant firmware. Do not close this window.','Starting',0);try{await post('/api/firmware/update')}catch(e){showOv('result',e.message)}}
-async function list(){let r=await j('/api/recordings');if(!r.length)return;if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
+async function list(){let r=await j('/api/recordings'),M=await j('/api/merged');if(!r.length)return;if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
  if(localStorage.hideEmpty)r=r.filter(x=>x.speech_s==null||x.speech_s>0.5||x.id===cur);
- let lastDay='';
- $('#list').innerHTML=r.map(x=>{const dk=x.started.slice(0,10),hd=dk!==lastDay?`<div class="dayhdr"><b>${esc(dayName(dk))}</b><span class="mute">${r.filter(y=>y.started.startsWith(dk)).length} recordings</span><button class="mini" onclick="dayMaster('${dk}')" title="Merge all of this day's speech into one file">🎧 Day master</button></div>`:'';lastDay=dk;
+ let lastDay='';const mrow=m=>`<div class="rec lit merged"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(m.id)?'checked':''} onclick="pick('${m.id}',this.checked)" title="Select to add more recordings to it"><div style="flex:1"><b>${m.kind==='master'?'🎧 Day master':'⧉ Merged '+esc(m.started.slice(11,16))+' to '+esc(m.ended.slice(11,16))}</b> · ${JSON.parse(m.parts||'[]').length} recordings<br><span class="mute">${hms(m.duration_s||0)} · ${m.fmt.toUpperCase()}</span></div>
+ <span class="ract"><button class="mini pb" data-k="m:${m.id}" onclick="toggle('m:${m.id}','/api/merged/${m.id}/file')">${pIcon('m:'+m.id)}</button><a class="mini btn" href="/api/merged/${m.id}/file?dl=1" title="Download">⬇</a><button class="mini danger" onclick="delMerged('${m.id}')" title="Delete">🗑</button></span></div></div>`;
+ $('#list').innerHTML=r.map(x=>{const dk=x.started.slice(0,10),hd=dk!==lastDay?`<div class="dayhdr"><b>${esc(dayName(dk))}</b><span class="mute">${r.filter(y=>y.started.startsWith(dk)).length} recordings</span><button class="mini" onclick="dayMaster('${dk}')" title="Merge all of this day's speech into one file">🎧 Day master</button></div>`+M.filter(m=>m.day===dk).map(mrow).join(''):'';lastDay=dk;
  return hd+`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(x.id)?'checked':''} onclick="event.stopPropagation();pick('${x.id}',this.checked)" title="Select for merging"><div style="flex:1"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br>
  <span class="mute">🗣 ${x.speech_s!=null?hms(x.speech_s)+' speech':'…'} <span class="small">(of ${hms(x.duration_s)})</span> · ${esc(x.status)}</span></div>
  <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete">🗑</button></span></div></div>`}).join('');
@@ -286,7 +288,8 @@ function pick(id,on){on?sel.add(id):sel.delete(id);$('#selN').textContent=sel.si
 async function mergeSel(){showOv('merge','Merging the selected recordings',`${sel.size} recording(s), silence removed, oldest first`);
  try{const r=await post('/api/merge',{ids:[...sel],fmt:$('#mergeFmt').value});closeOv();showOv('result','Merged file saved (the folder is open):\n'+r.path);sel.clear();pick('',false);list()}catch(e){closeOv();showOv('result','Could not merge: '+e.message)}}
 async function dayMaster(day){showOv('merge','Making the day master copy',dayName(day)+': all recordings with speech, in one file');
- try{const r=await post('/api/daymaster',{day});closeOv();showOv('result','Day master saved (the folder is open):\n'+r.path)}catch(e){closeOv();showOv('result','Could not make the day master: '+e.message)}}
+ try{const r=await post('/api/daymaster',{day});closeOv();showOv('result','Day master saved (the folder is open):\n'+r.path);list()}catch(e){closeOv();showOv('result','Could not make the day master: '+e.message)}}
+async function delMerged(id){if(!confirm('Delete this merged file?\n\nOnly the merged copy goes to the Recycle Bin. The recordings themselves stay.'))return;await fetch('/api/merged/'+id,{method:'DELETE'});sel.delete(id);pick('',false);list()}
 async function delRec(id){if(!confirm('Delete this recording?\n\nIts folder (audio, transcript, minutes) goes to the Windows Recycle Bin, so you can still restore it from there.'))return;
  await fetch('/api/recordings/'+id,{method:'DELETE'});cur=null;$('#detail').innerHTML='<h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Recording deleted.</p></div>';list()}
 async function delSilent(){if(!confirm('Move every recording with no speech to the Windows Recycle Bin?'))return;const r=await post('/api/recordings/delete-silent');showOv('result',`${r.deleted} silent recording(s) moved to the Recycle Bin.`);list()}

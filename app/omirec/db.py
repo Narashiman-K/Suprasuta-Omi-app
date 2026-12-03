@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS ring_seen(k TEXT PRIMARY KEY, rec_id TEXT);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY, rec_id TEXT, kind TEXT, status TEXT, run_after TEXT,
   attempts INTEGER DEFAULT 0, error TEXT, updated TEXT);
+CREATE TABLE IF NOT EXISTS merged(
+  id TEXT PRIMARY KEY, day TEXT, kind TEXT, fmt TEXT, path TEXT UNIQUE, parts TEXT,
+  started TEXT, ended TEXT, duration_s REAL, created TEXT);
 CREATE TABLE IF NOT EXISTS key_usage(provider TEXT, key_tail TEXT, day TEXT, calls INTEGER, exhausted INTEGER,
   PRIMARY KEY(provider, key_tail, day));
 """
