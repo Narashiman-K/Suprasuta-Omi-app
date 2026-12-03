@@ -50,6 +50,8 @@ DEFAULTS = {
     "ai_provider": "gemini",              # ollama | gemini | openai | anthropic (minutes, translation)
     "ai_models": {"ollama": "gemma4:12b"},
     "port": 8765,
+    "day_master_auto": True,              # one file per day with all the speech of that day
+    "day_master_format": "m4a",           # m4a (smaller, chapters) or mp3
 }
 
 

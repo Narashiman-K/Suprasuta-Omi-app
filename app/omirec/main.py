@@ -156,6 +156,16 @@ class Merge(BaseModel):
     dst: str
 
 
+class MergeIn(BaseModel):
+    ids: list[str]
+    fmt: str = "m4a"
+
+
+class DayIn(BaseModel):
+    day: str  # YYYY-MM-DD
+    fmt: str = ""
+
+
 class Mom(BaseModel):
     engine: str = "gemini"
     language: str = "English"
@@ -393,6 +403,30 @@ def build_api(app: App) -> FastAPI:
         except Exception as e:
             return {"ok": False, "message": ai.safe(e)[:300]}
 
+    @api.post("/api/merge")
+    async def merge_sel(m: MergeIn):
+        from . import merge
+        fmt = "mp3" if m.fmt == "mp3" else "m4a"
+        recs = [r for r in (app.db.q("SELECT * FROM recordings WHERE id=?", (i,)) for i in m.ids) if r]
+        recs = [r[0] for r in recs]
+        if len(recs) < 1:
+            raise HTTPException(400, "Choose recordings first")
+        out = merge.selection_path(recs, fmt)
+        try:
+            await asyncio.to_thread(merge.merge, recs, out, fmt)
+        except Exception as e:
+            raise HTTPException(400, str(e)[:300])
+        os.startfile(out.parent)
+        return {"path": str(out)}
+
+    @api.post("/api/daymaster")
+    async def day_master(x: DayIn):
+        p = await asyncio.to_thread(make_day_master, app, x.day, x.fmt or app.settings.get("day_master_format", "m4a"))
+        if not p:
+            raise HTTPException(400, "No speech recorded on that day yet")
+        os.startfile(p.parent)
+        return {"path": str(p)}
+
     @api.post("/api/recordings/{rid}/open-folder")
     def open_folder(rid: str):
         r = app.db.q("SELECT path FROM recordings WHERE id=?", (rid,))
@@ -462,6 +496,43 @@ def build_api(app: App) -> FastAPI:
     return api
 
 
+def make_day_master(app, day: str, fmt: str):
+    """All recordings of one day with speech, merged into '<day> master.<fmt>'."""
+    from . import merge
+    recs = app.db.q("SELECT * FROM recordings WHERE substr(started,1,10)=? AND COALESCE(speech_s,0) >= 0.5", (day,))
+    if not recs:
+        return None
+    out = merge.day_master_path(datetime.fromisoformat(day), fmt)
+    merge.merge(recs, out, fmt, title=out.stem)
+    log.info("day master written: %s (%d recordings)", out, len(recs))
+    return out
+
+
+async def day_master_loop(app):
+    """After the overnight hour, (re)make yesterday's and older masters that are missing or out of date."""
+    from . import merge
+    while True:
+        await asyncio.sleep(900)
+        s = app.settings
+        if not s.get("day_master_auto", True) or datetime.now().hour < s.get("overnight_hour", 1):
+            continue
+        today = datetime.now().date().isoformat()
+        for r in app.db.q("SELECT substr(started,1,10) d, MAX(started) last FROM recordings "
+                          "WHERE COALESCE(speech_s,0) >= 0.5 GROUP BY d"):
+            if r["d"] >= today:
+                continue
+            fmt = s.get("day_master_format", "m4a")
+            out = merge.day_master_path(datetime.fromisoformat(r["d"]), fmt)
+            paths = [Path(x["path"]) / "review-trimmed.mp3" for x in app.db.q(
+                "SELECT path FROM recordings WHERE substr(started,1,10)=? AND COALESCE(speech_s,0) >= 0.5", (r["d"],))]
+            newest = max((p.stat().st_mtime for p in paths if p.exists()), default=0)
+            if not out.exists() or out.stat().st_mtime < newest:
+                try:
+                    await asyncio.to_thread(make_day_master, app, r["d"], fmt)
+                except Exception:
+                    log.exception("day master failed for %s", r["d"])
+
+
 def autostart_path() -> Path:
     return Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Suprasuta Omi Recorder.cmd"
 
@@ -479,7 +550,7 @@ async def amain(no_browser=False):
     server = uvicorn.Server(uvicorn.Config(build_api(app), host="127.0.0.1", port=app.settings["port"], log_level="warning"))
     if not no_browser:
         app.loop.call_later(1.5, webbrowser.open, f"http://127.0.0.1:{app.settings['port']}")
-    await asyncio.gather(server.serve(), app.device.run())
+    await asyncio.gather(server.serve(), app.device.run(), day_master_loop(app))
 
 
 def main():
