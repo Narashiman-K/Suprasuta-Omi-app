@@ -15,4 +15,7 @@ $env:VIRTUAL_ENV = "$T\venv"
 & "$T\bin\uv.exe" pip install -r "$R\requirements.txt"
 & "$T\bin\uv.exe" pip install torch --index-url https://download.pytorch.org/whl/cpu
 & "$PSScriptRoot\setup_models.ps1"
+# call recording helper, built with the C# compiler that ships with Windows (nothing to install)
+$csc = Get-ChildItem "$env:WINDIR\Microsoft.NET\Framework*\v4.0.30319\csc.exe" | Sort-Object { $_.FullName -notlike '*Arm64*' -and $_.FullName -notlike '*Framework64*' } | Select-Object -First 1
+& $csc.FullName /nologo /optimize "/out:$T\bin\CallCapture.exe" "$R\app\native\CallCapture.cs"
 Write-Host 'SETUP COMPLETE'

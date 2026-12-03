@@ -31,6 +31,7 @@ class DeviceManager:
         self._live: RecordingWriter | None = None
         self._asm = P.FrameAssembler()
         self._live_paused = not settings.get("live_capture", True)
+        self.call_pause = False  # during a call the app stops listening; the pendant records to its own memory
         self._stop = False
         self._storage_q: asyncio.Queue | None = None
         self.hold = False  # True while a firmware update owns the Bluetooth link
@@ -102,6 +103,7 @@ class DeviceManager:
             self._set(connection="connected", battery=bat[0] if bat else None,
                       message=f"Connected. Firmware {self.info['firmware']}, codec {P.CODECS.get(self.codec, self.codec)}")
             log.info("connected %s codec=%s", self.info, self.codec)
+            await self._sync_clock(c)
             try:
                 await c.start_notify(P.BATTERY_LEVEL, lambda _h, d: self._set(battery=d[0] if d else None))
             except Exception:
@@ -110,7 +112,8 @@ class DeviceManager:
                 self._set(message=f"Codec {self.codec} not supported yet (Opus expected). Nothing recorded.")
                 await disconnected.wait()
                 return
-            await c.start_notify(P.AUDIO_DATA, self._on_audio)
+            if not self.call_pause:
+                await c.start_notify(P.AUDIO_DATA, self._on_audio)
             if self.s.get("auto_sync", True):
                 asyncio.create_task(self.sync_storage())
             while (not disconnected.is_set() and not self._stop and not self.hold
@@ -140,7 +143,44 @@ class DeviceManager:
         if self.client:
             await self.client.disconnect()
 
+    async def _sync_clock(self, c):
+        """The pendant stamps audio kept in its memory with its own clock. Set it right on every connect, as
+        the official app does; without this it drifts (it was found 33 minutes fast)."""
+        try:
+            cur = await c.read_gatt_char(P.TIME_READ)
+            dev = int.from_bytes(bytes(cur[:4]), "little") if cur else 0
+            now = int(time.time())
+            if abs(dev - now) > 2:
+                await c.write_gatt_char(P.TIME_WRITE, now.to_bytes(4, "little"), response=True)
+                log.info("pendant clock was %+d s off; corrected", dev - now)
+            self.info["clock_offset_s"] = dev - now
+        except Exception as e:
+            log.info("pendant clock could not be checked (%s)", e)
+
     # ---------------------------------------------------------- live capture
+    async def pause_for_call(self, on: bool):
+        """On: stop listening, so the pendant keeps this time in its own memory (it syncs later, marked as
+        'during call' and not transcribed). Off: listen again."""
+        if on == self.call_pause:
+            return
+        self.call_pause = on
+        c = self.client
+        if on:
+            self._close_live("call started")
+            if c:
+                try:
+                    await c.stop_notify(P.AUDIO_DATA)
+                except Exception:
+                    pass
+            self._set(recording=False, call_paused=True)
+        else:
+            if c:
+                try:
+                    await c.start_notify(P.AUDIO_DATA, self._on_audio)
+                except Exception:
+                    log.exception("could not resume pendant audio after the call")
+            self._set(call_paused=False, recording=False)
+
     def set_live(self, on: bool):
         self._live_paused = not on
         if not on:

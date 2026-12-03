@@ -93,6 +93,19 @@ def _child(j, rec, s, keys, q):
     execute(DB(), j, rec, s, keys, lambda m: q.put(m))
 
 
+def _during_call(db, rec) -> bool:
+    """A pendant recording made while a call was being recorded: the call recording is the better copy."""
+    a = datetime.fromisoformat(rec["started"]).timestamp()
+    b = a + float(rec["duration_s"] or 0)
+    if b <= a:
+        return False
+    cover = 0.0
+    for c in db.q("SELECT started, duration_s FROM recordings WHERE source LIKE 'call-%'"):
+        ca = datetime.fromisoformat(c["started"]).timestamp()
+        cover += max(0.0, min(b, ca + float(c["duration_s"] or 0)) - max(a, ca))
+    return cover >= 0.8 * (b - a)
+
+
 def execute(db, j, rec, s, keys, progress):
     """Runs one job. Called inside a separate process so heavy work never blocks recording or the page."""
     d, rid = Path(rec["path"]), rec["id"]
@@ -105,6 +118,9 @@ def execute(db, j, rec, s, keys, progress):
         db.x("UPDATE recordings SET speech_s=?, status='ready' WHERE id=?", (info["speech_s"], rid))
         if (d / "transcript.json").exists():  # re-made audio copies only; keep the transcript
             db.set_status(rid, "transcribed")
+            return
+        if not rec["source"].startswith("call-") and _during_call(db, rec):
+            db.set_status(rid, "during a call (kept, not transcribed)")
             return
         if info["speech_s"] < 0.5:  # nothing said: keep the audio, skip transcription
             db.set_status(rid, "no speech")

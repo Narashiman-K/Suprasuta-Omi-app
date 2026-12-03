@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS rec_speakers(
   rec_id TEXT, label TEXT, speaker_id INTEGER, score REAL, sample_t0 REAL, sample_t1 REAL, emb BLOB,
   PRIMARY KEY(rec_id, label));
 CREATE TABLE IF NOT EXISTS voice_samples(id INTEGER PRIMARY KEY, speaker_id INTEGER, emb BLOB, rec_id TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS voice_confirmed(rec_id TEXT, name TEXT, PRIMARY KEY(rec_id, name));
+CREATE TABLE IF NOT EXISTS voice_not(id INTEGER PRIMARY KEY, speaker_id INTEGER, emb BLOB);
 CREATE TABLE IF NOT EXISTS ring_seen(k TEXT PRIMARY KEY, rec_id TEXT);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY, rec_id TEXT, kind TEXT, status TEXT, run_after TEXT,
@@ -43,7 +45,12 @@ class DB:
         self.c.row_factory = sqlite3.Row
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
-        for col in ("name TEXT", "guess TEXT", "dur REAL"):  # added in N-12-2026-1.2
+        for col in ("t0 REAL", "t1 REAL"):  # where the sample is, to play it back (2026122.0)
+            try:
+                self.c.execute(f"ALTER TABLE voice_samples ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
+        for col in ("name TEXT", "guess TEXT", "dur REAL", "purity REAL", "wins BLOB", "ign INTEGER DEFAULT 0"):  # added in N-12-2026-1.2
             try:
                 self.c.execute(f"ALTER TABLE rec_speakers ADD COLUMN {col}")
             except sqlite3.OperationalError:
@@ -102,10 +109,11 @@ class DB:
         else:
             self.x("INSERT INTO voiceprints(speaker_id,emb,n) VALUES(?,?,1)", (sid, emb.tobytes()))
 
-    def add_sample(self, sid: int, emb: np.ndarray, rec_id: str = "", keep: int = 30):
+    def add_sample(self, sid: int, emb: np.ndarray, rec_id: str = "", keep: int = 40, span=None):
         emb = (emb / (np.linalg.norm(emb) + 1e-9)).astype(np.float32)
-        self.x("INSERT INTO voice_samples(speaker_id,emb,rec_id,created) VALUES(?,?,?,?)",
-               (sid, emb.tobytes(), rec_id, datetime.now().isoformat()))
+        t0, t1 = span or (None, None)
+        self.x("INSERT INTO voice_samples(speaker_id,emb,rec_id,created,t0,t1) VALUES(?,?,?,?,?,?)",
+               (sid, emb.tobytes(), rec_id, datetime.now().isoformat(), t0, t1))
         self.x("DELETE FROM voice_samples WHERE speaker_id=? AND id NOT IN "
                "(SELECT id FROM voice_samples WHERE speaker_id=? ORDER BY id DESC LIMIT ?)", (sid, sid, keep))
 

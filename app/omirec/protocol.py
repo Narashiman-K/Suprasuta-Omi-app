@@ -226,6 +226,10 @@ def parse_record_frames(record: bytes) -> list[bytes]:
 
 
 # ---------------------------------------------------------------- robust record stream
+# Time sync service (firmware with the RTC change): write/read uint32 little-endian UTC epoch seconds
+TIME_WRITE = "19b10031-e8f2-537e-4f6c-d104768a1214"
+TIME_READ = "19b10032-e8f2-537e-4f6c-d104768a1214"
+
 EARLIEST_TS = 1704067200  # 1 Jan 2024: anything earlier is not a real recording time
 
 

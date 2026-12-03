@@ -6,7 +6,7 @@ import webbrowser
 
 from PIL import Image, ImageDraw
 
-COLOURS = {"recording": (220, 38, 38), "syncing": (234, 160, 20), "connected": (37, 99, 235), "off": (130, 130, 130)}
+COLOURS = {"call": (147, 51, 234), "recording": (220, 38, 38), "syncing": (234, 160, 20), "connected": (37, 99, 235), "off": (130, 130, 130)}
 
 
 def _icon(colour):
@@ -34,7 +34,9 @@ class Tray:
         threading.Thread(target=self.icon.run, daemon=True).start()
 
     def update(self, state: dict):
-        if state.get("recording"):
+        if state.get("call"):
+            key, tip = "call", f"Omi Recorder: recording call ({state['call']})"[:127]
+        elif state.get("recording"):
             key, tip = "recording", "Omi Recorder: RECORDING"
         elif state.get("syncing"):
             key, tip = "syncing", "Omi Recorder: syncing pendant"

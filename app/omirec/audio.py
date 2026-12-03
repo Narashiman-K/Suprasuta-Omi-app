@@ -147,6 +147,8 @@ def prepare(rec_dir: Path, s: dict) -> dict:
     """Review MP3s (noise-cleaned when enabled) plus speech-only audio and its time map. Safe to re-run.
     The speech-only audio used for transcription always comes from the untouched original."""
     ogg = rec_dir / "original.ogg"
+    if (rec_dir / "mix.ogg").exists():  # a call: the one clear track made from both sides
+        ogg = rec_dir / "mix.ogg"
     br = s.get("mp3_bitrate", "64k")
     speech, tmap, orig_s = remove_silence(ogg, s)
     np.save(rec_dir / "speech-only.npy", (np.clip(speech, -1, 1) * 32767).astype("<i2"))

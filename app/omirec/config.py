@@ -52,6 +52,15 @@ DEFAULTS = {
     "port": 8765,
     "day_master_auto": True,              # one file per day with all the speech of that day
     "day_master_format": "m4a",           # m4a (smaller, chapters) or mp3
+    "calls_enabled": True,                # watch for calls (Windows)
+    "calls_auto": True,                   # start recording by itself when a call starts
+    "call_apps": {},                      # per app on/off; missing means on
+    "call_browsers": True,                # calls in a browser (only when the window shows a call site)
+    "call_capture": "app",                # app: only the call app's sound; system: all laptop sound
+    "call_pause_pendant": True,           # the pendant keeps its own copy during calls; it is not transcribed
+    "call_min_s": 15,                     # shorter calls are discarded (to the Recycle Bin)
+    "call_bitrate": "56k",                # Opus stereo, about 25 MB an hour
+    "owner_name": "",                     # your name for the microphone side; empty: the person with most samples
 }
 
 

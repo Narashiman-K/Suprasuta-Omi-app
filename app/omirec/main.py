@@ -33,6 +33,8 @@ class App:
         self.db = DB()
         self.tray = None
         self.device = DeviceManager(self.settings, self.on_recording_closed, self.on_state, self.db)
+        from .calls import CallRecorder
+        self.calls = CallRecorder(self)
         # fast lane (MP3s, silence removal) never waits behind a long transcription
         self.fast = Worker(self.db, lambda: self.settings, self.keys, self.on_state, kinds=("prepare",))
         self.worker = Worker(self.db, lambda: self.settings, self.keys, self.on_state, exclude=("prepare",))
@@ -90,7 +92,8 @@ class App:
 
     def on_state(self):
         if self.tray:
-            self.tray.update(self.device.state)
+            c = getattr(self, "calls", None)
+            self.tray.update({**self.device.state, "call": c.cur["label"] if c and c.cur else None})
 
     def on_recording_closed(self, meta: dict, d: Path):
         self.db.add_recording(meta, str(d), "captured")
@@ -122,6 +125,7 @@ class App:
             asyncio.run_coroutine_threadsafe(self._shutdown(), self.loop)
 
     async def _shutdown(self):
+        await self.calls.stop()  # finish a call recording properly before quitting
         await self.device.disconnect()
         self.worker.stop = True
         if self.tray:
@@ -140,6 +144,14 @@ class When(BaseModel):
 class Name(BaseModel):
     label: str
     name: str
+    also: list[list[str]] = []   # same-sounding voices in other recordings, named together
+
+
+class VoiceIn(BaseModel):
+    rec_id: str = ""
+    label: str = ""
+    name: str = ""
+    also: list[list[str]] = []
 
 
 class KeyIn(BaseModel):
@@ -193,7 +205,19 @@ def build_api(app: App) -> FastAPI:
         from . import RELEASE
         return {"release": RELEASE, "firmware": app.fw, "worker2": app.fast.status, "autostart": autostart_path().exists(), "device": app.device.state, "info": app.device.info, "worker": app.worker.status,
                 "cloud_warning": app.worker.cloud_warning, "queue": q,
-                "address": app.settings.get("device_address"), "settings": app.settings}
+                "address": app.settings.get("device_address"), "settings": app.settings, "calls": app.calls.status()}
+
+    @api.post("/api/calls/start")
+    async def call_start():
+        await app.calls.start(app.calls.detected, manual=True)
+        if not app.calls.cur:
+            raise HTTPException(400, app.calls.error or "Could not start")
+        return app.calls.status()
+
+    @api.post("/api/calls/stop")
+    async def call_stop():
+        await app.calls.stop(by_user=True)
+        return app.calls.status()
 
     @api.post("/api/device/scan")
     async def scan():
@@ -475,14 +499,44 @@ def build_api(app: App) -> FastAPI:
         if not r or not n.name.strip():
             raise HTTPException(400)
         speech.name_speaker(app.db, rid, n.label, n.name, Path(r[0]["path"]),
-                            float(app.settings.get("voiceprint_match", 0.65)))
+                            float(app.settings.get("voiceprint_match", 0.65)), also=n.also)
+        return {"ok": True}
+
+    @api.get("/api/speakers/{sid}/samples")
+    def speaker_samples(sid: int):
+        from . import voices
+        return voices.samples_of(app.db, sid)
+
+    @api.delete("/api/samples/{sample_id}")
+    def sample_drop(sample_id: int):
+        from . import voices
+        voices.drop_sample(app.db, sample_id, float(app.settings.get("voiceprint_match", 0.65)))
+        return {"ok": True}
+
+    @api.post("/api/samples/{sample_id}/move")
+    def sample_move(sample_id: int, v: VoiceIn):
+        from . import voices
+        if not v.name.strip():
+            raise HTTPException(400)
+        voices.move_sample(app.db, sample_id, v.name, float(app.settings.get("voiceprint_match", 0.65)))
+        return {"ok": True}
+
+    @api.post("/api/voices/reject")
+    def voice_reject(v: VoiceIn):
+        from . import voices
+        voices.reject(app.db, v.rec_id, v.label, v.name, v.also)
+        return {"ok": True}
+
+    @api.post("/api/voices/skip")
+    def voice_skip(v: VoiceIn):
+        from . import voices
+        voices.skip(app.db, [(v.rec_id, v.label), *[tuple(x) for x in v.also]])
         return {"ok": True}
 
     @api.get("/api/unknown-voices")
     def unknown():
-        return app.db.q("SELECT rs.rec_id, rs.label, rs.guess, rs.dur, rs.sample_t0, rs.sample_t1, r.started FROM rec_speakers rs "
-                        "JOIN recordings r ON r.id=rs.rec_id WHERE rs.speaker_id IS NULL AND COALESCE(rs.dur, 99) >= 3 "
-                        "ORDER BY r.started DESC LIMIT 50")
+        from . import voices
+        return voices.unknown_groups(app.db)
 
     @api.get("/api/speakers")
     def speakers():
@@ -604,12 +658,13 @@ async def amain(no_browser=False):
     for meta, d in recover_unfinished():
         log.warning("recovered unfinished recording %s (%.1fs)", meta["id"], meta["duration_s"])
         app.on_recording_closed(meta, d)
+    await asyncio.to_thread(app.calls.recover)
     app.fast.start()
     app.worker.start()
     server = uvicorn.Server(uvicorn.Config(build_api(app), host="127.0.0.1", port=app.settings["port"], log_level="warning"))
     if not no_browser:
         app.loop.call_later(1.5, webbrowser.open, f"http://127.0.0.1:{app.settings['port']}")
-    await asyncio.gather(server.serve(), app.device.run(), day_master_loop(app))
+    await asyncio.gather(server.serve(), app.device.run(), day_master_loop(app), app.calls.run())
 
 
 def main():

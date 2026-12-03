@@ -24,6 +24,13 @@ header img{width:30px;height:30px}h1{font-size:17px;margin:0;font-weight:700}
 .vol{width:80px;accent-color:var(--accent);padding:0;border:0;background:none}.vol:hover{box-shadow:none}
 .dayhdr{display:flex;align-items:center;gap:8px;margin:12px 2px 4px;font-size:13px}.dayhdr .mute{margin-right:auto}
 .rec.merged{border-left:3px solid var(--accent)}
+.who{border:1px solid var(--line);border-radius:10px;padding:8px;margin:6px 0;display:flex;flex-direction:column;gap:6px}
+.wrow{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.wrow input{flex:1;min-width:140px}
+.said{font-style:italic;font-size:13px;line-height:1.35;color:var(--ink);opacity:.85}
+.warn{color:#d97706;font-weight:600}
+.levels{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center;font-size:12px;margin:8px 0}
+.levels i{height:6px;border-radius:3px;background:var(--line);overflow:hidden}.levels b{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
+.opts{margin-top:8px;display:flex;flex-direction:column;gap:6px;text-align:left}.opts .row{gap:6px;flex-wrap:wrap}
 .sel{width:16px;height:16px;accent-color:var(--accent);flex:none}
 .rrow{display:flex;gap:8px;align-items:center;justify-content:space-between}.ract{display:flex;gap:6px;flex:none}
 .vsep{width:1px;height:18px;background:var(--line)}
@@ -112,7 +119,22 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
  <button id="connBtn" onclick="toggleConn()">Disconnect (use phone)</button><button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
  <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label><span id="msg" class="small"></span></div>
 </div></section>
-<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><div id="unknown" class="mute">No unnamed voices.</div><div id="people" class="small" style="text-align:left;margin-top:8px"></div></div></section>
+<section class="card c-calls lit" data-k="calls"><h2 class="hd"><b>☎</b>Calls<span class="corner" id="callMeta"></span><i class="chev">▾</i></h2><div class="body">
+ <div id="callNow" class="mute">Loading…</div>
+ <div class="levels" id="callLv" style="display:none"><span>You</span><i><b id="lvMic"></b></i><span>Others</span><i><b id="lvApp"></b></i></div>
+ <div class="grid2"><button class="p" id="callBtn" onclick="callToggle()">● Record a call now</button><button onclick="callOpts()">Call settings ▾</button></div>
+ <div id="callOpts" class="opts" style="display:none">
+  <label class="chk"><input type="checkbox" data-s="calls_enabled"> Watch for calls</label>
+  <label class="chk"><input type="checkbox" data-s="calls_auto"> Start recording by itself when a call starts</label>
+  <label class="chk"><input type="checkbox" data-s="call_pause_pendant"> Pause the pendant during calls (it keeps its own copy, not transcribed)</label>
+  <label class="chk"><input type="checkbox" data-s="call_browsers"> Calls in a browser (only when the window shows a call site)</label>
+  <div class="small mute" style="margin-top:6px">Apps to record</div><div class="wrow" id="callApps"></div>
+  <div class="row">Record <select data-s="call_capture"><option value="app">only the call app's sound</option><option value="system">all laptop sound</option></select></div>
+  <div class="row">Discard calls shorter than <input type="number" min="0" max="600" data-s="call_min_s" style="width:70px"> s</div>
+  <div class="row">Your name in call transcripts <input list="peopleList" data-s="owner_name" placeholder="person with most samples"></div>
+ </div>
+</div></section>
+<section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><datalist id="peopleList"></datalist><div id="unknown" class="mute">No unnamed voices.</div><div id="people" class="small" style="text-align:left;margin-top:8px"></div></div></section>
 
 </div><div class="col">
 <div id="cw"></div>
@@ -149,7 +171,22 @@ function showOv(mode,msg,sub,pct){ovMode=mode;$('#ov').classList.add('show');$('
  $('#ovOk').style.display=mode==='result'?'':'none';$('#ovImg').style.display=mode==='result'?'none':''}
 function closeOv(){ovMode=null;$('#ov').classList.remove('show')}
 window.addEventListener('beforeunload',e=>{if(ovMode==='fw'){e.preventDefault();e.returnValue=''}});
+let callInit=false;
+function callRender(){const c=st.calls,s=st.settings;if(!c)return;
+ if(!callInit){callInit=true;document.querySelectorAll('#callOpts [data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=s[k]!==false;else el.value=s[k]??'';
+  el.onchange=()=>post('/api/settings',{[k]:el.type==='checkbox'?el.checked:el.type==='number'?+el.value:el.value.trim()})});
+  $('#callApps').innerHTML=Object.entries(c.apps).map(([k,v])=>`<label class="chk tiny"><input type="checkbox" ${(s.call_apps||{})[k]===false?'':'checked'} onchange="callApp('${k}',this.checked)"> ${esc(v)}</label>`).join('')}
+ let h=c.recording?`<b style="color:#9333ea">● Recording ${esc(c.app)}</b> · ${hms(c.seconds)}${c.mode==='system'?' · all laptop sound':''}`:c.saving?'Saving the call…':!c.helper?'<span class="warn">Call capture helper missing.</span>':!c.enabled?'Not watching for calls.':c.detected?`Call found: ${esc(c.detected)}${c.auto?'':'. Press the button to record it.'}`:(c.auto?'Watching for calls. Recording starts by itself.':'Watching for calls. Press the button to record.');
+ if(c.last&&!c.recording)h+=`<br><span class="small">Last call: ${esc(c.last.app)}, ${hms(c.last.seconds)}, ${esc(c.last.started.slice(11,16))}</span>`;
+ if(c.error)h+=`<br><span class="warn small">${esc(c.error)}</span>`;
+ $('#callNow').innerHTML=h;$('#callLv').style.display=c.recording?'':'none';
+ if(c.levels){$('#lvMic').style.width=Math.min(100,Math.sqrt(c.levels.mic)*250)+'%';$('#lvApp').style.width=Math.min(100,Math.sqrt(c.levels.app)*250)+'%'}
+ $('#callBtn').textContent=c.recording?'■ Stop call recording':'● Record a call now';$('#callMeta').textContent=c.recording?'recording':c.enabled?(c.auto?'auto':'manual'):'off'}
+async function callToggle(){try{await post('/api/calls/'+(st.calls.recording?'stop':'start'))}catch(e){showOv('result',e.message)}status()}
+function callApp(k,on){const a={...(st.settings.call_apps||{})};a[k]=on;post('/api/settings',{call_apps:a}).then(status)}
+function callOpts(){const o=$('#callOpts');o.style.display=o.style.display==='none'?'':'none'}
 async function status(){try{st=await j('/api/status');}catch(e){return}
+ try{callRender()}catch(e){console.error(e)}
  $('#rel').textContent=st.release||'';
  const d=st.device,c=d.recording?'#dc2626':d.syncing?'#d97706':d.connection==='connected'?'#2563eb':'#888';
  $('#pill').style.setProperty('--st',c);$('#pill span').textContent=(d.recording?'Recording':d.syncing?'Syncing':d.connection)+(d.battery!=null?' · battery '+d.battery+'%':'');
@@ -223,7 +260,8 @@ async function list(){let r=await j('/api/recordings'),M=await j('/api/merged');
  return hd+`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(x.id)?'checked':''} onclick="event.stopPropagation();pick('${x.id}',this.checked)" title="Select for merging"><div style="flex:1"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br>
  <span class="mute">🗣 ${x.speech_s!=null?hms(x.speech_s)+' speech':'…'} <span class="small">(of ${hms(x.duration_s)})</span> · ${esc(x.status)}</span></div>
  <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete">🗑</button></span></div></div>`}).join('');
- const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';people();$('#unknown').innerHTML=u.length?u.map(v=>`<div class="row"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute">${esc(v.label)} · ${Math.round(v.dur||0)} s · ${esc(v.started.slice(0,16).replace('T',' '))}</span>${v.guess?`<button class="mini p" onclick="nameIt('${v.rec_id}','${esc(v.label)}','${esc(v.guess)}')">Is it ${esc(v.guess)}? ✓ Yes</button>`:''}<input placeholder="Type a name, press Enter" onkeydown="if(event.key==='Enter')nameIt('${v.rec_id}','${esc(v.label)}',this.value)"></div>`).join(''):'No unnamed voices.'}
+ const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';people();unk=u;$('#unknown').innerHTML=u.length?u.map((v,i)=>`<div class="who lit"><div class="wrow"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute small">${Math.round(v.dur||0)} s of speech${v.recs>1?` · heard in ${v.recs} recordings`:''} · ${esc(v.started.slice(0,16).replace('T',' '))}</span></div>
+ ${v.text?`<div class="said">“${esc(v.text)}”</div>`:''}<div class="wrow">${v.guess?`<button class="mini p" onclick="voiceDo(${i},'name','${esc(v.guess)}')">✓ It's ${esc(v.guess)}</button><button class="mini" onclick="voiceDo(${i},'reject','${esc(v.guess)}')" title="Never suggest this name for this voice again">✗ Not ${esc(v.guess)}</button>`:''}<input list="peopleList" placeholder="Who is this? Type a name, press Enter" onkeydown="if(event.key==='Enter')voiceDo(${i},'name',this.value)"><button class="mini" onclick="voiceDo(${i},'skip')" title="Mixed voices, noise or not worth naming: do not ask again">Skip</button></div></div>`).join(''):'No unnamed voices.'}
 /* one shared player: play/pause toggles, stop, volume (remembered) */
 let player=new Audio(),pKey=null;player.volume=+(localStorage.vol||1);
 document.querySelectorAll('.vol').forEach(v=>v.value=player.volume);
@@ -237,10 +275,22 @@ function hear(rid,a,b,label){toggle(`who:${rid}:${label}`,`/files/${rid}/review-
 function playRec(id){toggle('rec:'+id,`/files/${id}/review-trimmed.mp3`)}
 /* if the silence-removed copy is not ready yet, play the recording itself */
 player.addEventListener('error',()=>{if(pKey&&pKey.startsWith('rec:')&&!player.src.includes('/mp3/raw')){player.src=`/api/recordings/${pKey.slice(4)}/mp3/raw`;player.play()}});
-async function people(){const p=await j('/api/speakers');$('#people').innerHTML=p.length?'People known: '+p.map(x=>`${esc(x.name)} <span class="mute">(${x.samples} voice samples)</span>`).join(', ')+(p.length>1?` <button class="mini" onclick="mergeP()">Merge two names…</button>`:''):''}
+let openP=null;
+async function people(){const p=await j('/api/speakers');$('#peopleList').innerHTML=p.map(x=>`<option value="${esc(x.name)}">`).join('');
+ $('#people').innerHTML=p.length?'<div class="mute small">People known. Choose a name to listen to their saved voice samples:</div><div class="wrow">'+p.map(x=>`<button class="mini ${openP&&openP[0]===x.id?'p':''}" onclick="samples(${x.id},'${esc(x.name)}')">${esc(x.name)} · ${x.samples}</button>`).join('')+(p.length>1?`<button class="mini" onclick="mergeP()">Merge two names…</button>`:'')+'</div><div id="samp"></div>':'';
+ if(openP)samples(...openP,true)}
+async function samples(id,name,keep){if(!keep&&openP&&openP[0]===id){openP=null;$('#samp').innerHTML='';return}openP=[id,name];const s=await j(`/api/speakers/${id}/samples`);
+ $('#samp').innerHTML=`<div class="small" style="margin:8px 0 4px"><b>${esc(name)}</b>: listen to each sample. Remove any that is not ${esc(name)}, or move it to the right person.</div>`+(s.length?s.map(x=>`<div class="wrow">${x.t0!=null?`<button class="mini pb" data-k="smp:${x.id}" onclick="toggle('smp:${x.id}','/files/${x.rec_id}/review-trimmed.mp3#t=${x.t0},${x.t1}')">${pIcon('smp:'+x.id)}</button>`:''}<span class="mute small">${esc((x.started||'').slice(0,16).replace('T',' '))}</span>${x.suspect?`<span class="warn small">⚠ sounds like ${esc(x.suspect)}</span>`:''}<input list="peopleList" placeholder="Move to…" onkeydown="if(event.key==='Enter')sampMove(${x.id},this.value)"><button class="mini danger" onclick="sampDel(${x.id})" title="Remove this sample">🗑</button></div>`).join(''):'<span class="mute small">No samples.</span>')}
+async function sampDel(sid){await fetch('/api/samples/'+sid,{method:'DELETE'});stopP();list()}
+async function sampMove(sid,to){if(!to.trim())return;await post(`/api/samples/${sid}/move`,{name:to});stopP();list()}
 async function mergeP(){const p=(await j('/api/speakers')).map(x=>x.name);const a=prompt('Merge which name?\n'+p.join(', '));if(!a)return;
  const b=prompt(`Into which name? ("${a}" will become this person)\n`+p.filter(x=>x!==a).join(', '));if(!b||!p.includes(a))return;
  await post('/api/speakers/merge',{src:a,dst:b});list()}
+let unk=[];
+async function voiceDo(i,what,name){const v=unk[i];if(what==='name'&&!(name||'').trim())return;
+ if(what==='name')await post(`/api/recordings/${v.rec_id}/name`,{label:v.label,name,also:v.members});
+ else await post('/api/voices/'+what,{rec_id:v.rec_id,label:v.label,name:name||'',also:v.members});
+ stopP();list();if(cur&&[v.rec_id,...v.members.map(m=>m[0])].includes(cur))openRec(cur)}
 async function nameIt(rid,label,name){if(!name.trim())return;await post(`/api/recordings/${rid}/name`,{label,name});list();if(cur===rid)openRec(rid)}
 async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.recording,T=r.transcript;
  let h=`<h2 class="hd"><b>♪</b>${esc(R.started.replace('T',' '))} · ${esc(R.source)}<span class="corner">${esc(R.status)}${R.note?'<br>'+esc(R.note):''}</span><i class="chev">▾</i></h2><div class="body">`;
