@@ -11,8 +11,9 @@ sound (the other people). Notifications and music from other apps stay out. Both
 they arrive, so a crash loses at most a second, and they are lined up by their time stamps at the end.
 
 What is kept, in the usual day folder (source "call-<app>"):
-  original.ogg   both tracks, verbatim (left: you, right: the call), Opus stereo, about 25 MB an hour
-  mix.ogg        one clear track for transcription (each moment takes whichever side is speaking)
+  original.flac  both tracks (left: you, right: the call), lossless at 16 kHz (the rate transcription uses),
+                 about 110 MB an hour. With the "opus" setting instead: original.ogg (about 25 MB an hour) plus
+                 mix.ogg, the one clear track for transcription (each moment takes whichever side is speaking)
   channels.npy   loudness of each side every 50 ms, used to label your lines as you
 """
 from __future__ import annotations
@@ -237,13 +238,15 @@ def _energy(x):
 
 
 def _encode(pcm: np.ndarray, ch: int, out: Path, bitrate: str):
+    """Opus (.ogg) at the given bitrate, or lossless FLAC at 16 kHz (.flac, the rate transcription uses)."""
     tmp = out.with_suffix(".tmp.s16le")
     pcm.astype("<i2").tofile(tmp)
     part = out.with_name(out.stem + ".part" + out.suffix)
+    codec = (["-c:a", "flac", "-ar", "16000", "-sample_fmt", "s16", "-compression_level", "8"] if out.suffix == ".flac"
+             else ["-c:a", "libopus", "-b:a", bitrate, "-application", "audio"])
     try:
         subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-f", "s16le", "-ar", str(SR), "-ac", str(ch), "-i", str(tmp),
-                        "-c:a", "libopus", "-b:a", bitrate, "-application", "audio", str(part)], check=True, timeout=7200,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                        *codec, str(part)], check=True, timeout=7200, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         part.replace(out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -269,23 +272,21 @@ def finalize(folder: Path, s: dict) -> dict | None:
         log.info("call shorter than %.0f s discarded (%.1f s)", float(s.get("call_min_s", 15)), dur)
         return None
     L, R = _track(mic, sr1, t0, n), _track(app, sr2, t0, n)
-    _encode(np.stack([L, R], 1).reshape(-1), 2, folder / "original.ogg", s.get("call_bitrate", "56k"))
+    flac = s.get("call_format", "flac") != "opus"
+    orig = folder / ("original.flac" if flac else "original.ogg")
+    _encode(np.stack([L, R], 1).reshape(-1), 2, orig, s.get("call_bitrate", "56k"))
     eL, eR = _energy(L), _energy(R)
     np.save(folder / "channels.npy", np.stack([eL, eR]).astype(np.float16))
-    # one clear track: each 50 ms leans to whichever side is louder (smoothed), so an echo of the other
-    # people in your microphone does not double their voices
-    w = eR / (eL + eR + 1e-6)
-    w = np.convolve(w, np.ones(5) / 5, mode="same")
-    w = np.repeat(w, int(SR * FRAME))
-    w = np.concatenate([w, np.full(n - len(w), w[-1] if len(w) else 0.5)])[:n]
-    mix = (1 - w) * L.astype(np.float32) + w * R.astype(np.float32)
-    _encode(np.clip(mix, -32768, 32767).astype(np.int16), 1, folder / "mix.ogg", "48k")
-    ok, note = verify_playable(folder / "original.ogg", dur)
+    if not flac:  # with Opus, keep the one clear track for transcription; with FLAC it is made when needed
+        from .audio import side_mix
+        mix = side_mix(L, R, SR, eL, eR, FRAME)
+        _encode(np.clip(mix, -32768, 32767).astype(np.int16), 1, folder / "mix.ogg", "48k")
+    ok, note = verify_playable(orig, dur)
     if ok:
         for f in ("mic.cap", "app.cap"):
             (folder / f).unlink(missing_ok=True)
     meta.update(duration_s=round(dur, 2), ended=datetime.fromisoformat(meta["started"]).timestamp() + dur,
-                verified=ok, verify_note=None if ok else note, status="saved",
+                verified=ok, verify_note=None if ok else note, status="saved", format=orig.suffix[1:],
                 you_s=round(float((eL > 0.01).sum() * FRAME), 1), others_s=round(float((eR > 0.01).sum() * FRAME), 1))
     meta["ended"] = datetime.fromtimestamp(meta["ended"]).isoformat(timespec="seconds")
     write_meta(folder, meta)
@@ -295,7 +296,7 @@ def finalize(folder: Path, s: dict) -> dict | None:
 def unfinished() -> list[Path]:
     """Call folders left by a crash or power cut: tracks on disk but no finished file."""
     return [d for d in config.RECORDINGS.glob("*/*") if d.is_dir() and " call-" in d.name
-            and (d / "meta.json").exists() and not (d / "original.ogg").exists()
+            and (d / "meta.json").exists() and not (d / "original.ogg").exists() and not (d / "original.flac").exists()
             and ((d / "mic.cap").exists() or (d / "app.cap").exists())]
 
 

@@ -138,3 +138,28 @@ Proposed stack: Flutter for the UI and BLE across all three platforms (matches O
 - Voiceprints are biometric data: stored only on the owner's PC.
 - Recording indicator always visible while recording.
 - People being recorded should know they are being recorded.
+
+## 11. Calls (from 2026122.0)
+
+```
+Call app opens the microphone ─► CallCapture --watch (active microphone sessions, every second)
+                                     │  app matched through its parent processes; browsers need a call-site window title
+                                     ▼
+ CallCapture (one per call) ── mic.cap: default communications microphone ("you")
+                            └─ app.cap: process loopback of the call app and its children ("the others")
+                                     ▼   time-stamped blocks, flushed every second
+ calls.finalize: line up by time ─► original.ogg (stereo, verbatim) + mix.ogg (for transcription) + channels.npy
+                                     ▼
+ same pipeline as pendant recordings: prepare (MP3s from mix.ogg) ─► diarize ─► call_turns splits turns by side
+ (your side gets your name, no guessing) ─► voices for the other side ─► transcript, minutes, merging, day master
+```
+
+The pendant is paused for the call (it records to its own memory; that copy is kept and not transcribed). The tray
+icon is purple while a call is being recorded. Code: `app/native/CallCapture.cs`, `app/omirec/calls.py`.
+
+## 12. Voice recognition (from 2026122.0)
+
+`app/omirec/voices.py`. Each voice is measured in 2-second pieces; pieces unlike its main sound are dropped, so a
+measurement never mixes two people. Matching needs a clear score, a clear lead over the next person and most pieces
+agreeing. Names the owner gives are permanent for that recording; "Not <name>" and "Skip" are remembered; the same
+unnamed voice across recordings is one question. Each person's samples can be played, removed or moved.

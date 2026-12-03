@@ -59,7 +59,9 @@ DEFAULTS = {
     "call_capture": "app",                # app: only the call app's sound; system: all laptop sound
     "call_pause_pendant": True,           # the pendant keeps its own copy during calls; it is not transcribed
     "call_min_s": 15,                     # shorter calls are discarded (to the Recycle Bin)
-    "call_bitrate": "56k",                # Opus stereo, about 25 MB an hour
+    "call_format": "flac",                # flac: lossless 16 kHz stereo, about 110 MB an hour (default after the
+                                          # 3 Dec 2026 test could not show Opus was harmless); opus: about 25 MB an hour
+    "call_bitrate": "56k",                # Opus bitrate when call_format is opus
     "owner_name": "",                     # your name for the microphone side; empty: the person with most samples
 }
 

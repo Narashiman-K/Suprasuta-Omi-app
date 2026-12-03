@@ -130,6 +130,7 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
   <label class="chk"><input type="checkbox" data-s="call_browsers"> Calls in a browser (only when the window shows a call site)</label>
   <div class="small mute" style="margin-top:6px">Apps to record</div><div class="wrow" id="callApps"></div>
   <div class="row">Record <select data-s="call_capture"><option value="app">only the call app's sound</option><option value="system">all laptop sound</option></select></div>
+  <div class="row">Keep calls <select data-s="call_format"><option value="flac">lossless (about 110 MB an hour)</option><option value="opus">compressed (about 25 MB an hour)</option></select></div>
   <div class="row">Discard calls shorter than <input type="number" min="0" max="600" data-s="call_min_s" style="width:70px"> s</div>
   <div class="row">Your name in call transcripts <input list="peopleList" data-s="owner_name" placeholder="person with most samples"></div>
  </div>

@@ -22,7 +22,7 @@ from .device import DeviceManager
 from .jobs import Worker
 
 log = logging.getLogger("omirec")
-ALLOWED_FILES = {"original.ogg", "review-full.mp3", "review-trimmed.mp3", "transcript.json", "meta.json", "mom.md"}
+ALLOWED_FILES = {"original.ogg", "original.flac", "review-full.mp3", "review-trimmed.mp3", "transcript.json", "meta.json", "mom.md"}
 
 
 class App:
@@ -341,7 +341,8 @@ def build_api(app: App) -> FastAPI:
         if not f.exists():
             if kind == "trimmed":
                 raise HTTPException(404, "Silence-trimmed MP3 not made yet")
-            audio.mp3_from_file(d / "original.ogg", f, app.settings.get("mp3_bitrate", "64k"))
+            src = d / "original.ogg" if (d / "original.ogg").exists() else d / "original.flac"
+            audio.mp3_from_file(src, f, app.settings.get("mp3_bitrate", "64k"))
         tag = {"full": " (clean)", "trimmed": " (clean, silence removed)", "raw": " (raw, as recorded)"}[kind]
         name = f"Omi {r[0]['started'].replace('T', ' ').replace(':', '-')}{tag}.mp3"
         return FileResponse(f, media_type="audio/mpeg", filename=name)

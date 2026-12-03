@@ -77,3 +77,12 @@ def test_pendant_copy_during_a_call_is_not_transcribed(tmp_path):
     db.add_recording({"id": "c", "source": "call-teams", "started": "2026-12-03T10:00:00", "duration_s": 600}, "x")
     assert _during_call(db, {"started": "2026-12-03T10:01:00", "duration_s": 300})
     assert not _during_call(db, {"started": "2026-12-03T09:55:00", "duration_s": 600})
+
+
+def test_side_mix_takes_the_louder_side():
+    from omirec.audio import side_mix
+    sr = 16000
+    L = np.r_[np.full(sr, 8000), np.full(sr, 400)].astype(np.int16)   # you, then a faint echo
+    R = np.r_[np.zeros(sr), np.full(sr, 6000)].astype(np.int16)         # then the other side
+    m = side_mix(L, R, sr)
+    assert abs(m[sr // 2] - 8000) < 50 and abs(m[sr + sr // 2] - 6000) < 400

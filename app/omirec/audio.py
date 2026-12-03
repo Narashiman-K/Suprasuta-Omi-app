@@ -14,7 +14,9 @@ SR = 16000
 log = logging.getLogger("omirec.audio")
 # Clean-up chain for listening copies only (the original is never changed):
 # cut rumble below 70 Hz, neural speech denoise (RNNoise), remove steady hiss/hum, even out loudness.
-CLEAN = "highpass=f=70,arnndn=m=rnnoise-sh.rnnn:mix=0.85,afftdn=nf=-30,speechnorm=e=3:r=0.0005:l=1"
+# aformat=s16 before speechnorm: denoising a near-silent signal leaves tiny float values that made speechnorm run
+# for hours (found on silent call tracks, 3 Dec 2026); rounding to 16-bit first fixes it with no audible change
+CLEAN = "highpass=f=70,arnndn=m=rnnoise-sh.rnnn:mix=0.85,afftdn=nf=-30,aformat=sample_fmts=s16,speechnorm=e=3:r=0.0005:l=1"
 
 
 def _af(clean: bool) -> list[str]:
@@ -131,9 +133,9 @@ def clean_to_file(src: Path, dst: Path) -> bool:
     """Noise-cleaned 16 kHz mono PCM written to a file (streams; fine for 8-hour recordings).
     Returns False, and leaves nothing behind, if the clean-up fails for any reason."""
     try:
-        p = subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-i", str(src), "-ac", "1", "-ar", str(SR),
+        p = subprocess.run([config.ffmpeg_path(), "-nostdin", "-v", "error", "-y", "-i", str(src), "-ac", "1", "-ar", str(SR),
                             "-af", CLEAN, "-f", "s16le", str(dst)], cwd=str(config.MODELS),
-                           capture_output=True, timeout=3600)
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=3600)
         if p.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
             return True
         log.warning("noise clean-up failed (%s): %s", p.returncode, p.stderr[:300])
@@ -149,6 +151,49 @@ def prepare(rec_dir: Path, s: dict) -> dict:
     ogg = rec_dir / "original.ogg"
     if (rec_dir / "mix.ogg").exists():  # a call: the one clear track made from both sides
         ogg = rec_dir / "mix.ogg"
+    elif (rec_dir / "original.flac").exists():  # a lossless call: make that track now, for this step only
+        ogg = rec_dir / "mix.tmp.wav"
+        write_call_mix(rec_dir / "original.flac", np.load(rec_dir / "channels.npy"), ogg)
+    try:
+        return _prepare(rec_dir, ogg, s)
+    finally:
+        if ogg.name == "mix.tmp.wav":
+            ogg.unlink(missing_ok=True)
+
+
+def side_mix(L: np.ndarray, R: np.ndarray, sr: int, eL=None, eR=None, step: float = 0.05) -> np.ndarray:
+    """Calls: one clear track from both sides. Each 50 ms leans to whichever side is louder (smoothed), so an
+    echo of the other people in your microphone does not double their voices."""
+    f = int(sr * step)
+    if eL is None:
+        m = len(L) // f
+        a = L[:m * f].astype(np.float32).reshape(m, f)
+        b = R[:m * f].astype(np.float32).reshape(m, f)
+        eL, eR = np.sqrt((a ** 2).mean(1)), np.sqrt((b ** 2).mean(1))
+    eL, eR = np.asarray(eL, np.float32), np.asarray(eR, np.float32)
+    w = eR / (eL + eR + 1e-6)
+    w = np.convolve(w, np.ones(5) / 5, mode="same")
+    w = np.repeat(w, f)
+    n = len(L)
+    w = np.concatenate([w, np.full(max(0, n - len(w)), w[-1] if len(w) else 0.5)])[:n]
+    return (1 - w) * L.astype(np.float32) + w * R.astype(np.float32)
+
+
+def write_call_mix(src: Path, chan: np.ndarray, out: Path):
+    b = subprocess.run([config.ffmpeg_path(), "-v", "error", "-i", str(src), "-f", "s16le", "-ac", "2", "-ar", str(SR), "-"],
+                       capture_output=True, check=True).stdout
+    st = np.frombuffer(b, dtype="<i2").reshape(-1, 2)
+    chan = chan.astype(np.float32)
+    mix = side_mix(st[:, 0], st[:, 1], SR, chan[0], chan[1])
+    import wave
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(np.clip(mix, -32768, 32767).astype("<i2").tobytes())
+
+
+def _prepare(rec_dir: Path, ogg: Path, s: dict) -> dict:
     br = s.get("mp3_bitrate", "64k")
     speech, tmap, orig_s = remove_silence(ogg, s)
     np.save(rec_dir / "speech-only.npy", (np.clip(speech, -1, 1) * 32767).astype("<i2"))

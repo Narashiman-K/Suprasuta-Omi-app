@@ -50,7 +50,7 @@ class DB:
                 self.c.execute(f"ALTER TABLE voice_samples ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass
-        for col in ("name TEXT", "guess TEXT", "dur REAL", "purity REAL", "wins BLOB", "ign INTEGER DEFAULT 0"):  # added in N-12-2026-1.2
+        for col in ("name TEXT", "guess TEXT", "dur REAL", "purity REAL", "wins BLOB", "ign INTEGER DEFAULT 0"):  # added in 1.2 and 2026122.0
             try:
                 self.c.execute(f"ALTER TABLE rec_speakers ADD COLUMN {col}")
             except sqlite3.OperationalError:
