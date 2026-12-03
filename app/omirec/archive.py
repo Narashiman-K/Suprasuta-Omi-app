@@ -18,10 +18,36 @@ RAW_MAGIC = b"OMIRAW1\n"
 KIND_LIVE, KIND_RING = 1, 2
 
 
+def day_name(d: datetime) -> str:
+    """'3rd Dec 2026'"""
+    n = d.day
+    suf = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suf} {d.strftime('%b %Y')}"
+
+
+def started_from_name(name: str) -> datetime | None:
+    """'3rd Dec 2026 16-35-28 pendant' -> datetime"""
+    import re
+    m = re.match(r"(\d+)(?:st|nd|rd|th) (\w{3}) (\d{4}) (\d\d)-(\d\d)-(\d\d)", name)
+    if not m:
+        return None
+    return datetime.strptime(f"{m[1]} {m[2]} {m[3]} {m[4]}:{m[5]}:{m[6]}", "%d %b %Y %H:%M:%S")
+
+
+def folder_for(started: datetime, source: str) -> Path:
+    """recordings/3rd Dec 2026/3rd Dec 2026 14-31-05 live (a number is added if the name is taken)."""
+    base = config.RECORDINGS / day_name(started) / f"{day_name(started)} {started.strftime('%H-%M-%S')} {source}"
+    d, n = base, 2
+    while d.exists():
+        d = base.with_name(f"{base.name} ({n})")
+        n += 1
+    return d
+
+
 def new_recording_dir(source: str, started: datetime | None = None) -> tuple[str, Path]:
     started = started or datetime.now()
     rid = started.strftime("%Y%m%d-%H%M%S") + "-" + source + "-" + uuid.uuid4().hex[:6]
-    d = config.RECORDINGS / started.strftime("%Y") / started.strftime("%m") / started.strftime("%d") / rid
+    d = folder_for(started, source)
     d.mkdir(parents=True, exist_ok=False)
     return rid, d
 
@@ -44,8 +70,15 @@ class RecordingWriter:
         self.extra: dict = {}
 
     def raw(self, kind: int, data: bytes):
+        """Every block goes to disk as it arrives. Firmware 3.0.21 frees pendant storage as soon as a block is
+        sent, so this file is the only copy: it is pushed through to the disk at least every 2 seconds."""
         self._raw.write(struct.pack("<BQH", kind, int(time.time() * 1000), len(data)) + data)
         self.raw_items += 1
+        now = time.monotonic()
+        if now - getattr(self, "_synced", 0) >= 2.0:
+            self._raw.flush()
+            os.fsync(self._raw.fileno())
+            self._synced = now
 
     def frame(self, packet: bytes):
         try:
@@ -166,9 +199,10 @@ def recover_unfinished() -> list[tuple[dict, Path]]:
                 except ValueError:
                     pass
             w.close()
-        rid = d.name
-        m = {"id": rid, "source": rid.split("-")[2] if rid.count("-") >= 3 else "live", "codec": None, "device": {},
-             "started": datetime.fromtimestamp((first_ts or 0) / 1000).isoformat(timespec="seconds"),
+        rid = d.name.replace(" ", "_")
+        started = started_from_name(d.name) or datetime.fromtimestamp((first_ts or 0) / 1000)
+        m = {"id": rid, "source": d.name.split(" ")[4] if d.name.count(" ") >= 4 else "live", "codec": None, "device": {},
+             "started": started.isoformat(timespec="seconds"),
              "ended": None, "frames": w.packets, "duration_s": round(w.seconds, 3), "raw_items": items,
              "lost_notifications": asm.lost_notifications, "recovered_after_crash": True,
              "sha256_raw": sha256(raw), "sha256_ogg": sha256(d / "original.ogg")}

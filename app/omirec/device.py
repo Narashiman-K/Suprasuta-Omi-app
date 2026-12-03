@@ -261,52 +261,24 @@ class DeviceManager:
             await c.write_gatt_char(cmd_char, P.encode_read(info.read_seq), response=True)
             asm = P.RobustReassembler(time.time(), info.packet_size or P.RECORD_SIZE)
             writers: list[tuple[RecordingWriter, list[str]]] = []
-            w, keys, last_ts, records, done, dup = None, None, 0, 0, None, {}
-            while True:
-                v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
-                if v is None:
-                    raise RuntimeError("transfer stalled (no data for 20 s)")
-                op = v[0]
-                if op == P.NOTIFY_READ_BEGIN:
-                    b = P.parse_read_begin(v)
-                    if b and b[0] != info.read_seq:
-                        raise RuntimeError("pendant started at an unexpected position")
-                    if b and b[1]:
-                        expected = b[1]
-                    continue
-                if op == P.NOTIFY_ACK:
-                    if len(v) > 1 and v[1] != 0:
-                        raise RuntimeError(f"pendant rejected read (status {v[1]})")
-                    continue
-                if op == P.NOTIFY_DONE:
-                    done = P.parse_done(v)
-                    break
-                for rec, frames in asm.append(v[1:]):
-                    records += 1
-                    h = hashlib.sha1(rec).hexdigest()
-                    dup[h] = dup.get(h, 0) + 1
-                    key = f"{h}#{dup[h]}"  # identical silent blocks stay distinct by their order
-                    covered.add(key)
-                    if key in seen:
-                        continue  # already saved by an earlier sync: never save twice
-                    ts = P.record_timestamp(rec)
-                    if w is None or (ts and last_ts and ts - last_ts > GAP_NEW_RECORDING_S):
-                        if w:
-                            writers.append((w, keys))
-                        started = datetime.fromtimestamp(ts) if ts and status.rtc_valid else datetime.now()
-                        w, keys = RecordingWriter("pendant", self.codec, self.info, started), []
-                        w.extra["ring_start_seq"] = info.read_seq + records - 1
-                    if ts:
-                        last_ts = ts
-                    w.raw(KIND_RING, rec)
-                    for f in frames:
-                        w.frame(f)
-                    keys.append(key)
-                    if records % 200 == 0:
-                        self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
-                                  sync_pct=min(99, records * 100 // max(1, expected)))
-            if w:
-                writers.append((w, keys))
+            dup: dict = {}
+            try:
+                await self._receive(asm, info, status, expected, seen, covered, writers, dup)
+            except Exception:
+                # keep everything already received: close, verify and record it, then report the failure
+                for x, ks in writers:
+                    m = x.close()
+                    ok, why = (True, "") if m["frames"] == 0 else verify_playable(x.dir / "original.ogg", m["duration_s"])
+                    m.update(verified=ok, verify_note=why, pendant_cleared=False, sync_problems=["sync broke off"])
+                    from .archive import write_meta
+                    write_meta(x.dir, m)
+                    if ok:
+                        for k in ks:
+                            self.db.x("INSERT OR IGNORE INTO ring_seen(k, rec_id) VALUES(?,?)", (k, m["id"]))
+                    if m["frames"] > 0:
+                        self.on_closed(m, x.dir)
+                raise
+            done, records = self._last_done, self._last_records
             for x, ks in writers:
                 m = x.close()
                 ok, why = (True, "no audio in these blocks") if m["frames"] == 0 else \
@@ -354,3 +326,57 @@ class DeviceManager:
                + ("Pendant space freed." if cleared else "Pendant NOT cleared: " + "; ".join(problems)))
         self._set(message=msg)
         return msg
+
+
+    async def _receive(self, asm, info, status, expected, seen, covered, writers, dup):
+        """One read pass: fills `writers` with (RecordingWriter, block keys) as blocks arrive."""
+        import hashlib
+        w, keys, last_ts, records, done = None, None, 0, 0, None
+        try:
+            while True:
+                v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
+                if v is None:
+                    raise RuntimeError("transfer stalled (no data for 20 s)")
+                op = v[0]
+                if op == P.NOTIFY_READ_BEGIN:
+                    b = P.parse_read_begin(v)
+                    if b and b[0] != info.read_seq:
+                        raise RuntimeError("pendant started at an unexpected position")
+                    if b and b[1]:
+                        expected = b[1]
+                    continue
+                if op == P.NOTIFY_ACK:
+                    if len(v) > 1 and v[1] != 0:
+                        raise RuntimeError(f"pendant rejected read (status {v[1]})")
+                    continue
+                if op == P.NOTIFY_DONE:
+                    done = P.parse_done(v)
+                    break
+                for rec, frames in asm.append(v[1:]):
+                    records += 1
+                    h = hashlib.sha1(rec).hexdigest()
+                    dup[h] = dup.get(h, 0) + 1
+                    key = f"{h}#{dup[h]}"  # identical silent blocks stay distinct by their order
+                    covered.add(key)
+                    if key in seen:
+                        continue  # already saved by an earlier sync: never save twice
+                    ts = P.record_timestamp(rec)
+                    if w is None or (ts and last_ts and ts - last_ts > GAP_NEW_RECORDING_S):
+                        if w:
+                            writers.append((w, keys))
+                        started = datetime.fromtimestamp(ts) if ts and status.rtc_valid else datetime.now()
+                        w, keys = RecordingWriter("pendant", self.codec, self.info, started), []
+                        w.extra["ring_start_seq"] = info.read_seq + records - 1
+                    if ts:
+                        last_ts = ts
+                    w.raw(KIND_RING, rec)
+                    for fr in frames:
+                        w.frame(fr)
+                    keys.append(key)
+                    if records % 200 == 0:
+                        self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
+                                  sync_pct=min(99, records * 100 // max(1, expected)))
+        finally:
+            if w is not None:
+                writers.append((w, keys))
+            self._last_done, self._last_records = done, records

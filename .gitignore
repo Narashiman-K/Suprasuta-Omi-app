@@ -12,3 +12,6 @@ __pycache__/
 
 # the web version has its own repository
 web/
+
+# your recordings: private, never in git
+recordings/
