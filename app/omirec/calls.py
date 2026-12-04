@@ -345,11 +345,16 @@ class CallRecorder:
 
     def status(self) -> dict:
         c = self.cur
+        if self.last is None:  # after a restart: the newest call recording on disk
+            r = self.app.db.q("SELECT id, source, started, duration_s FROM recordings WHERE source LIKE 'call-%' "
+                              "ORDER BY started DESC LIMIT 1")
+            self.last = {"id": r[0]["id"], "app": r[0]["source"][5:].replace("-web", " (browser)").title(),
+                         "seconds": r[0]["duration_s"], "started": r[0]["started"]} if r else {}
         return {"enabled": self.s.get("calls_enabled", True), "auto": self.s.get("calls_auto", True),
                 "helper": HELPER.exists(), "recording": bool(c), "saving": self.busy,
                 "app": c["label"] if c else None, "manual": bool(c and c["manual"]), "mode": c["mode"] if c else None,
                 "seconds": round(time.time() - c["t"]) if c else 0, "levels": self.levels if c else None,
-                "detected": self.detected["label"] if self.detected else None, "last": self.last, "error": self.error,
+                "detected": self.detected["label"] if self.detected else None, "last": self.last or None, "error": self.error,
                 "apps": APP_CHOICES}
 
     def _watcher(self):

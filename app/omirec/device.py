@@ -61,12 +61,32 @@ class DeviceManager:
             return None
 
     # ---------------------------------------------------------- connection
+    def poke(self):
+        """Try to reach the pendant now instead of waiting for the next retry."""
+        self._fails = 0
+        if getattr(self, "_poke_ev", None):
+            self._poke_ev.set()
+
+    async def _pause(self, seconds: float):
+        self._poke_ev = getattr(self, "_poke_ev", None) or asyncio.Event()
+        self._poke_ev.clear()
+        try:
+            await asyncio.wait_for(self._poke_ev.wait(), seconds)
+        except asyncio.TimeoutError:
+            pass
+
     async def run(self):
-        """Keeps the pendant connected (auto-reconnect) while the app runs."""
+        """Keeps the pendant connected while the app runs. When it is out of reach, retries slow down
+        (5, 10, 20, 40 s, then every minute) and the message stays the same, so the page does not jump.
+        Nothing else in the app waits for the pendant."""
+        self._fails = 0
         while not self._stop:
             addr = self.s.get("device_address")
             if self.hold or not self.s.get("auto_connect", True):
-                await asyncio.sleep(2)
+                if not self.hold and self.state["connection"] != "released":
+                    self._set(connection="released", message="Pendant released (for your phone). Press Connect pendant "
+                              "to use it here. Recordings, playback and transcription work as usual.")
+                await self._pause(2)
                 continue
             if not addr:  # first run: find the pendant automatically and remember it
                 self._set(connection="searching", message="Looking for your Omi pendant")
@@ -76,18 +96,28 @@ class DeviceManager:
                 else:
                     await asyncio.sleep(10)
                 continue
+            self._connected_once = False
             try:
                 await self._session(addr)
             except Exception as e:
-                log.warning("session ended: %s", e)
-                self._set(message=f"Connection lost: {e}")
+                if self._fails < 2 or self._fails % 20 == 0:
+                    log.warning("pendant not reached: %s", e)
+            if self._connected_once:
+                self._fails = 0
+            else:
+                self._fails += 1
             self._close_live("disconnected")
+            wait = min(60, 5 * 2 ** min(self._fails, 4)) if self._fails else 5
             self._set(connection="disconnected" if self.s.get("auto_connect", True) else "released",
-                      recording=False, syncing=False)
-            await asyncio.sleep(5)
+                      recording=False, syncing=False,
+                      message=("Pendant not in reach (switched off, out of range or with the phone). "
+                               "Recordings, playback and transcription work as usual; it reconnects by itself.")
+                      if self._fails else "Pendant disconnected. Reconnecting.")
+            await self._pause(wait)
 
     async def _session(self, addr: str):
-        self._set(connection="connecting", message="Connecting to pendant")
+        if not self._fails:  # quiet retries: no flicker between "connecting" and "not in reach"
+            self._set(connection="connecting", message="Connecting to pendant")
         disconnected = asyncio.Event()
         async with BleakClient(addr, timeout=20.0, disconnected_callback=lambda _c: disconnected.set()) as c:
             self.client = c
@@ -100,6 +130,7 @@ class DeviceManager:
             codec = await self._read(P.AUDIO_CODEC)
             self.codec = codec[0] if codec else None
             bat = await self._read(P.BATTERY_LEVEL)
+            self._connected_once = True
             self._set(connection="connected", battery=bat[0] if bat else None,
                       message=f"Connected. Firmware {self.info['firmware']}, codec {P.CODECS.get(self.codec, self.codec)}")
             log.info("connected %s codec=%s", self.info, self.codec)

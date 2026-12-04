@@ -109,16 +109,51 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 .bar{height:10px;border-radius:99px;background:var(--line);overflow:hidden;margin:14px 0 6px}
 .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--accent));transition:width .4s}
 #ovPct{font-size:22px;font-weight:700;color:var(--accent)}
+
+/* 2026122.0: compact, steady layout (nothing moves when a status changes) */
+#cw:empty{display:none}
+.card{padding:10px 12px 12px}
+.card:hover,.rec:hover,.rec.on{transform:none}
+h2{margin:0 0 8px;font-size:12.5px}
+h2 b{width:24px;height:24px;font-size:13px}
+h2 b svg{width:14px;height:14px}
+button,.btn{padding:5px 10px;font-size:13px;border-radius:8px}
+button.mini,.btn.mini{padding:2px 7px;font-size:12px;margin-left:0}
+.grid2{gap:6px;margin:8px 0}
+.row{gap:6px;margin:6px 0}
+.statusline{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.5em;text-align:left;margin-top:4px}
+#callNow{min-height:3em}
+#callNow>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.ltools{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;margin-bottom:4px;border-bottom:1px solid var(--line)}
+.tl{display:flex;align-items:center;gap:6px;min-width:0}
+.tl select{flex:1;min-width:0;padding:3px 6px;font-size:13px}
+.tl .vol{flex:1;min-width:60px;width:auto}
+.tl label.chk{padding:2px 4px;white-space:nowrap}
+.tl .push{margin-left:auto}
+#mergeBar{display:inline-flex;gap:4px;align-items:center}
+.rec{padding:6px 8px;margin:4px 0}
+.rrow{gap:8px}
+.rinfo{flex:1;min-width:0}
+.rinfo .l1,.rinfo .l2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rinfo .l2{font-size:12px}
+.chip{display:inline-block;font-size:11px;line-height:1.5;padding:0 6px;border-radius:6px;background:color-mix(in oklab,var(--el) 22%,transparent);color:var(--soft);font-weight:500}
+.ract{gap:4px}
+.dayhdr{margin:8px 0 2px}
+.grid2 button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+h2.hd{white-space:nowrap}h2 .corner{white-space:nowrap}
+h2 .pctl{margin-left:6px}h2 .pctl .vol{width:56px}
+@media(min-width:1201px){main{grid-template-columns:minmax(270px,320px) minmax(0,1fr) minmax(330px,390px);gap:12px;padding:12px 14px}.col{gap:12px}
+ .c-list .body{max-height:calc(100vh - 140px)}.col-r{top:62px}}
 </style></head><body>
 <header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="fwh" id="fwHead"><button class="mini" id="aiBtn" onclick="openAI()">🤖 Connect to AI</button><span class="vsep"></span><span id="fw">Firmware</span><button class="mini" onclick="fwCheck()">Check for update</button><button id="fwBtn" class="mini p" style="display:none" onclick="fwUpdate()">Update firmware</button></span></header>
 <main><div class="col">
 <section class="card c-pendant lit" data-k="pendant"><h2 class="hd"><b>◉</b>Pendant<span class="corner" id="devMeta"></span><i class="chev">▾</i></h2><div class="body">
  <div id="dev" class="mute">Loading…</div>
  <div class="row" id="pick" style="display:none"><button onclick="scan()">Find pendant</button><span id="found"></span></div>
- <div class="grid2"><button class="p" id="liveBtn" onclick="toggleLive()">Start recording</button><button onclick="sync()">Sync pendant storage</button>
+ <div class="grid2"><button class="p" id="liveBtn" onclick="toggleLive()">Start recording</button><button onclick="sync()" title="Copy what the pendant recorded on its own into this laptop">Sync pendant</button>
  <button id="connBtn" onclick="toggleConn()">Disconnect (use phone)</button><button id="forget" onclick="if(confirm('Forget this pendant? The app will look for it again.'))post('/api/device/forget')">Forget pendant</button></div>
- <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label><span id="msg" class="small"></span></div>
-</div></section>
+ <div class="row between"><label class="chk"><input type="checkbox" id="auto" onchange="post('/api/autostart/'+(this.checked?'on':'off'))"> Start with Windows</label></div>
+<div id="msg" class="statusline small"></div></div></section>
 <section class="card c-calls lit" data-k="calls"><h2 class="hd"><b>☎</b>Calls<span class="corner" id="callMeta"></span><i class="chev">▾</i></h2><div class="body">
  <div id="callNow" class="mute">Loading…</div>
  <div class="levels" id="callLv" style="display:none"><span>You</span><i><b id="lvMic"></b></i><span>Others</span><i><b id="lvApp"></b></i></div>
@@ -141,7 +176,13 @@ table.mom tr:hover td{background:color-mix(in oklab,var(--el) 8%,transparent)}
 <div id="cw"></div>
 
 <section class="card c-detail lit" data-k="detail"><div id="detail"><h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Choose a recording on the left.</p></div></div><span class="work" id="work"></span></section>
-</div><div class="col col-r"><section class="card c-list lit" data-k="list"><h2 class="hd"><b>≡</b>Recordings<span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><span class="corner"><span id="mergeBar" style="display:none"><button class="mini p" onclick="mergeSel()">⧉ Merge <span id="selN">0</span></button><select id="mergeFmt" class="mini"><option value="m4a">M4A</option><option value="mp3">MP3</option></select></span> <label class="chk tiny"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> hide silent</label><button class="mini danger" onclick="delSilent()" title="Move all recordings with no speech to the Recycle Bin">🗑 silent</button></span><i class="chev">▾</i></h2><div class="body"><div id="list" class="mute">None yet.</div></div></section>
+</div><div class="col col-r"><section class="card c-list lit" data-k="list"><h2 class="hd"><b><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h9M5 8h9M5 12h9"/><circle cx="2" cy="4" r=".6" fill="currentColor"/><circle cx="2" cy="8" r=".6" fill="currentColor"/><circle cx="2" cy="12" r=".6" fill="currentColor"/></svg></b>Recordings<span class="corner" id="listMeta"></span><i class="chev">▾</i></h2><div class="body">
+ <div class="ltools">
+  <div class="tl"><button class="mini" onclick="dayStep(1)" title="Earlier day">◀</button><select id="daySel" onchange="pickDay(this.value)" title="Day (each day is a folder under recordings)"></select><button class="mini" onclick="dayStep(-1)" title="Later day">▶</button></div>
+  <div class="tl"><button class="mini" onclick="stopP()" title="Stop playing">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"><label class="chk tiny" title="Hide recordings with no speech"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> Hide silent</label></div>
+  <div class="tl"><button class="mini" id="dmBtn" onclick="dayMaster(curDay)" title="Merge all of this day's speech into one file">🎧 Day master</button><span id="mergeBar" style="display:none"><button class="mini p" onclick="mergeSel()">⧉ Merge <span id="selN">0</span></button><select id="mergeFmt" class="mini"><option value="m4a">M4A</option><option value="mp3">MP3</option></select></span><button class="mini danger push" onclick="delSilent()" title="Move this day's recordings that have no speech to the Windows Recycle Bin">🗑 Remove silent</button></div>
+ </div>
+ <div id="list" class="mute">None yet.</div></div></section>
 </div></main>
 <div id="aiDlg" class="dlg" onclick="if(event.target===this)closeAI()"><div class="dbox card c-detail">
  <h2><b>🤖</b>Connect to AI<span class="corner">Used for minutes of meeting and translation</span><button class="mini" style="margin-left:10px" onclick="closeAI()">✕</button></h2>
@@ -177,10 +218,9 @@ function callRender(){const c=st.calls,s=st.settings;if(!c)return;
  if(!callInit){callInit=true;document.querySelectorAll('#callOpts [data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=s[k]!==false;else el.value=s[k]??'';
   el.onchange=()=>post('/api/settings',{[k]:el.type==='checkbox'?el.checked:el.type==='number'?+el.value:el.value.trim()})});
   $('#callApps').innerHTML=Object.entries(c.apps).map(([k,v])=>`<label class="chk tiny"><input type="checkbox" ${(s.call_apps||{})[k]===false?'':'checked'} onchange="callApp('${k}',this.checked)"> ${esc(v)}</label>`).join('')}
- let h=c.recording?`<b style="color:#9333ea">● Recording ${esc(c.app)}</b> · ${hms(c.seconds)}${c.mode==='system'?' · all laptop sound':''}`:c.saving?'Saving the call…':!c.helper?'<span class="warn">Call capture helper missing.</span>':!c.enabled?'Not watching for calls.':c.detected?`Call found: ${esc(c.detected)}${c.auto?'':'. Press the button to record it.'}`:(c.auto?'Watching for calls. Recording starts by itself.':'Watching for calls. Press the button to record.');
- if(c.last&&!c.recording)h+=`<br><span class="small">Last call: ${esc(c.last.app)}, ${hms(c.last.seconds)}, ${esc(c.last.started.slice(11,16))}</span>`;
- if(c.error)h+=`<br><span class="warn small">${esc(c.error)}</span>`;
- $('#callNow').innerHTML=h;$('#callLv').style.display=c.recording?'':'none';
+ let h='<div>'+(c.recording?`<b style="color:#9333ea">● Recording ${esc(c.app)}</b> · ${hms(c.seconds)}${c.mode==='system'?' · all laptop sound':''}`:c.saving?'Saving the call…':!c.helper?'<span class="warn">Call capture helper missing.</span>':!c.enabled?'Not watching for calls.':c.detected?`Call found: ${esc(c.detected)}${c.auto?'':'. Press the button to record it.'}`:(c.auto?'Watching for calls. Recording starts by itself.':'Watching for calls. Press the button to record.'))+'</div>';
+ h+=c.error?`<div class="warn small" title="${esc(c.error)}">${esc(c.error)}</div>`:c.last&&!c.recording?`<div class="small">Last call: ${esc(c.last.app)}, ${hms(c.last.seconds)}, ${esc(c.last.started.slice(11,16))}</div>`:'<div class="small">No calls recorded yet.</div>';
+ if($('#callNow').innerHTML!==h)$('#callNow').innerHTML=h;$('#callLv').style.display=c.recording?'':'none';
  if(c.levels){$('#lvMic').style.width=Math.min(100,Math.sqrt(c.levels.mic)*250)+'%';$('#lvApp').style.width=Math.min(100,Math.sqrt(c.levels.app)*250)+'%'}
  $('#callBtn').textContent=c.recording?'■ Stop call recording':'● Record a call now';$('#callMeta').textContent=c.recording?'recording':c.enabled?(c.auto?'auto':'manual'):'off'}
 async function callToggle(){try{await post('/api/calls/'+(st.calls.recording?'stop':'start'))}catch(e){showOv('result',e.message)}status()}
@@ -194,7 +234,7 @@ async function status(){try{st=await j('/api/status');}catch(e){return}
  $('#devMeta').innerHTML=st.address?`${esc(st.info.model||'Omi')} · ${esc(st.address)}<br>Firmware ${esc(st.info.firmware||'?')} · lost packets ${d.lost_notifications}`:'';
  $('#dev').innerHTML=st.address?`Remembered: <b>${esc(st.settings.device_label||st.info.model||'Omi')}</b> <button class="mini" onclick="renameDev()" title="Rename in this app only">✎ Rename</button>`:'Looking for your pendant automatically. Keep it close, with the phone app closed.';
  $('#pick').style.display=st.address?'none':'flex';$('#forget').style.display=st.address?'':'none';$('#auto').checked=st.autostart;
- $('#msg').textContent=d.message||'';$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
+ if($('#msg').textContent!==(d.message||'')){$('#msg').textContent=d.message||'';$('#msg').title=d.message||''}$('#liveBtn').textContent=d.recording?'Pause recording':'Start recording';
  const ac=st.settings.auto_connect;$('#connBtn').textContent=ac?'Disconnect (use phone)':'Connect pendant';$('#connBtn').className=ac?'':'p';$('#liveBtn').disabled=!ac;
  $('#work').textContent=[st.worker2,st.worker].filter(Boolean).join(' · ')||(st.queue.length?st.queue.map(q=>q.n+' '+q.kind).join(', ')+' queued':'');
  $('#cw').innerHTML=st.cloud_warning?`<div class="note">${esc(st.cloud_warning)}</div>`:'';
@@ -253,14 +293,24 @@ async function fwCheck(){showOv('check','Checking for firmware updates','Asking 
  if(err)showOv('result',err);else if(k&&k.update_available&&k.installable===false)showOv('result',`Firmware ${k.latest} is available. ${k.reason}`);else if(k&&!k.update_available)showOv('result',`Your pendant is up to date (firmware ${k.current}).`);status()}
 async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant firmware ${k.current} → ${k.latest}?\n\nKeep the pendant next to the laptop and on charge. It takes about 3 to 5 minutes and recording pauses meanwhile. If anything fails, the pendant keeps its current firmware.`))return;
  showOv('fw','Updating pendant firmware. Do not close this window.','Starting',0);try{await post('/api/firmware/update')}catch(e){showOv('result',e.message)}}
-async function list(){let r=await j('/api/recordings'),M=await j('/api/merged');if(!r.length)return;if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
- if(localStorage.hideEmpty)r=r.filter(x=>x.speech_s==null||x.speech_s>0.5||x.id===cur);
- let lastDay='';const mrow=m=>`<div class="rec lit merged"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(m.id)?'checked':''} onclick="pick('${m.id}',this.checked)" title="Select to add more recordings to it"><div style="flex:1"><b>${m.kind==='master'?'🎧 Day master':'⧉ Merged '+esc(m.started.slice(11,16))+' to '+esc(m.ended.slice(11,16))}</b> · ${JSON.parse(m.parts||'[]').length} recordings<br><span class="mute">${hms(m.duration_s||0)} · ${m.fmt.toUpperCase()}</span></div>
- <span class="ract"><button class="mini pb" data-k="m:${m.id}" onclick="toggle('m:${m.id}','/api/merged/${m.id}/file')">${pIcon('m:'+m.id)}</button><a class="mini btn" href="/api/merged/${m.id}/file?dl=1" title="Download">⬇</a><button class="mini danger" onclick="delMerged('${m.id}')" title="Delete">🗑</button></span></div></div>`;
- $('#list').innerHTML=r.map(x=>{const dk=x.started.slice(0,10),hd=dk!==lastDay?`<div class="dayhdr"><b>${esc(dayName(dk))}</b><span class="mute">${r.filter(y=>y.started.startsWith(dk)).length} recordings</span><button class="mini" onclick="dayMaster('${dk}')" title="Merge all of this day's speech into one file">🎧 Day master</button></div>`+M.filter(m=>m.day===dk).map(mrow).join(''):'';lastDay=dk;
- return hd+`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(x.id)?'checked':''} onclick="event.stopPropagation();pick('${x.id}',this.checked)" title="Select for merging"><div style="flex:1"><b>${esc(x.started.replace('T',' '))}</b> · ${esc(x.source)}<br>
- <span class="mute">🗣 ${x.speech_s!=null?hms(x.speech_s)+' speech':'…'} <span class="small">(of ${hms(x.duration_s)})</span> · ${esc(x.status)}</span></div>
- <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete">🗑</button></span></div></div>`}).join('');
+let curDay=null;const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
+let dayList=[];
+async function loadDays(){dayList=await j('/api/days');const sel=$('#daySel');
+ sel.innerHTML=dayList.map(d=>`<option value="${d.day}">${esc(dayName(d.day))}${d.day===today()?' (today)':''} · ${d.n}</option>`).join('')+'<option value="all">All days</option>';sel.value=curDay}
+function pickDay(d){curDay=d;sel.clear();pick('',false);list()}
+function dayStep(k){const ds=dayList.map(d=>d.day),i=ds.indexOf(curDay);if(curDay==='all')return;const n=i+k;if(n>=0&&n<ds.length)pickDay(ds[n])}
+async function list(){if(!curDay)curDay=today();await loadDays();let r=await j('/api/recordings?day='+curDay),M=await j('/api/merged');if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
+ const all=curDay==='all',n=r.length;if(localStorage.hideEmpty)r=r.filter(x=>x.speech_s==null||x.speech_s>0.5||x.id===cur);
+ $('#dmBtn').style.display=all?'none':'';$('#listMeta').textContent=all?`${n} in all`:`${n} recording${n===1?'':'s'}`+(n>r.length?` · ${n-r.length} silent hidden`:'');
+ if(!all)M=M.filter(m=>m.day===curDay);
+ let lastDay='';const mrow=m=>`<div class="rec lit merged"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(m.id)?'checked':''} onclick="pick('${m.id}',this.checked)" title="Select to add more recordings to it"><div class="rinfo"><div class="l1"><b>${m.kind==='master'?'🎧 Day master':'⧉ '+esc(m.started.slice(11,16))+' to '+esc(m.ended.slice(11,16))}</b> <span class="chip">${JSON.parse(m.parts||'[]').length} recordings</span></div><div class="l2 mute">${hms(m.duration_s||0)} · ${m.fmt.toUpperCase()}${all?' · '+esc(dayName(m.day)):''}</div></div>
+ <span class="ract"><button class="mini pb" data-k="m:${m.id}" onclick="toggle('m:${m.id}','/api/merged/${m.id}/file')">${pIcon('m:'+m.id)}</button><a class="mini btn" href="/api/merged/${m.id}/file?dl=1" title="Download">⬇</a><button class="mini danger" onclick="delMerged('${m.id}')" title="Delete this merged copy">🗑</button></span></div></div>`;
+ const row=x=>`<div class="rec lit ${x.id===cur?'on':''}" onclick="openRec('${x.id}')"><div class="rrow"><input type="checkbox" class="sel" ${sel.has(x.id)?'checked':''} onclick="event.stopPropagation();pick('${x.id}',this.checked)" title="Select for merging"><div class="rinfo"><div class="l1"><b>${esc(all?x.started.slice(0,16).replace('T',' '):x.started.slice(11,19))}</b> <span class="chip">${esc(x.source)}</span></div>
+ <div class="l2 mute">🗣 ${x.speech_s!=null?hms(x.speech_s):'…'} of ${hms(x.duration_s)} · ${esc(x.status)}</div></div>
+ <span class="ract"><button class="mini pb" data-k="rec:${x.id}" onclick="event.stopPropagation();playRec('${x.id}')">${pIcon('rec:'+x.id)}</button><button class="mini danger" onclick="event.stopPropagation();delRec('${x.id}')" title="Delete (to the Recycle Bin)">🗑</button></span></div></div>`;
+ let h=all?'':M.map(mrow).join('');
+ h+=r.map(x=>{const dk=x.started.slice(0,10);let hd='';if(all&&dk!==lastDay){hd=`<div class="dayhdr"><b>${esc(dayName(dk))}</b><span class="mute">${r.filter(y=>y.started.startsWith(dk)).length}</span><button class="mini" onclick="dayMaster('${dk}')" title="Merge all of this day's speech into one file">🎧 Day master</button></div>`+M.filter(m=>m.day===dk).map(mrow).join('');lastDay=dk}return hd+row(x)}).join('');
+ $('#list').innerHTML=h||`<p class="mute">No recordings ${curDay===today()?'today':'on '+esc(dayName(curDay))}${n?' with speech (silent ones are hidden)':''}. Choose another day above.</p>`;
  const u=await j('/api/unknown-voices');$('#whoN').textContent=u.length?u.length+' to name':'';people();unk=u;$('#unknown').innerHTML=u.length?u.map((v,i)=>`<div class="who lit"><div class="wrow"><button class="pb" data-k="who:${v.rec_id}:${esc(v.label)}" onclick="hear('${v.rec_id}',${v.sample_t0},${v.sample_t1},'${esc(v.label)}')">${pIcon('who:'+v.rec_id+':'+v.label)} Play</button><span class="mute small">${Math.round(v.dur||0)} s of speech${v.recs>1?` · heard in ${v.recs} recordings`:''} · ${esc(v.started.slice(0,16).replace('T',' '))}</span></div>
  ${v.text?`<div class="said">“${esc(v.text)}”</div>`:''}<div class="wrow">${v.guess?`<button class="mini p" onclick="voiceDo(${i},'name','${esc(v.guess)}')">✓ It's ${esc(v.guess)}</button><button class="mini" onclick="voiceDo(${i},'reject','${esc(v.guess)}')" title="Never suggest this name for this voice again">✗ Not ${esc(v.guess)}</button>`:''}<input list="peopleList" placeholder="Who is this? Type a name, press Enter" onkeydown="if(event.key==='Enter')voiceDo(${i},'name',this.value)"><button class="mini" onclick="voiceDo(${i},'skip')" title="Mixed voices, noise or not worth naming: do not ask again">Skip</button></div></div>`).join(''):'No unnamed voices.'}
 /* one shared player: play/pause toggles, stop, volume (remembered) */
@@ -343,7 +393,7 @@ async function dayMaster(day){showOv('merge','Making the day master copy',dayNam
 async function delMerged(id){if(!confirm('Delete this merged file?\n\nOnly the merged copy goes to the Recycle Bin. The recordings themselves stay.'))return;await fetch('/api/merged/'+id,{method:'DELETE'});sel.delete(id);pick('',false);list()}
 async function delRec(id){if(!confirm('Delete this recording?\n\nIts folder (audio, transcript, minutes) goes to the Windows Recycle Bin, so you can still restore it from there.'))return;
  await fetch('/api/recordings/'+id,{method:'DELETE'});cur=null;$('#detail').innerHTML='<h2 class="hd"><b>♪</b>Recording<i class="chev">▾</i></h2><div class="body"><p class="mute">Recording deleted.</p></div>';list()}
-async function delSilent(){if(!confirm('Move every recording with no speech to the Windows Recycle Bin?'))return;const r=await post('/api/recordings/delete-silent');showOv('result',`${r.deleted} silent recording(s) moved to the Recycle Bin.`);list()}
+async function delSilent(){const d=curDay==='all'?'all days':dayName(curDay);if(!confirm(`Move the recordings with no speech from ${d} to the Windows Recycle Bin?\n\nOnly recordings where nothing was said are moved; you can restore them from the Recycle Bin.`))return;const r=await post('/api/recordings/delete-silent?day='+curDay);showOv('result',`${r.deleted} silent recording(s) moved to the Recycle Bin.`);list()}
 async function proc(w){await post(`/api/recordings/${cur}/process`,{when:w});openRec(cur)}
 async function tr(){await post(`/api/recordings/${cur}/translate`,{target:$('#tgt').value});$('#cw').innerHTML='<div class="note">Translation queued. Reopen the recording in a minute.</div>'}
 /* collapsible cards: click a card heading; state remembered, everything open by default */

@@ -112,3 +112,23 @@ def test_record_ok_rejects_garbage_times():
     assert P.record_ok(_rec(now, 1), 0xB8, now)[0]
     assert not P.record_ok(_rec(893283606, 1), 0xB8, now)[0]   # 1998
     assert not P.record_ok(_rec(now + 10 ** 8, 1), 0xB8, now)[0]  # 2029+
+
+
+def test_pendant_retries_slow_down_and_message_stays_put():
+    import asyncio
+    from omirec.device import DeviceManager
+    dm = DeviceManager({"device_address": "AA", "auto_connect": True}, lambda *a: None, lambda: None, None)
+    waits, msgs = [], set()
+
+    async def fail(addr):
+        raise RuntimeError("Device with address AA was not found.")
+
+    async def pause(sec):
+        waits.append(sec)
+        msgs.add(dm.state["message"])
+        if len(waits) >= 6:
+            dm._stop = True
+    dm._session, dm._pause = fail, pause
+    asyncio.run(dm.run())
+    assert waits == [10, 20, 40, 60, 60, 60]
+    assert len(msgs) == 1 and "not in reach" in msgs.pop()

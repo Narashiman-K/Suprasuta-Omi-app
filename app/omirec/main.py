@@ -107,6 +107,8 @@ class App:
         until Connect is pressed."""
         self.settings["auto_connect"] = on
         config.save_settings(self.settings)
+        if on:
+            self.device.poke()
         self.device._set(message="Connecting to pendant" if on else
                          "Pendant released. Your phone can connect to it now. Press Connect to take it back.")
 
@@ -284,11 +286,26 @@ def build_api(app: App) -> FastAPI:
 
     @api.post("/api/sync")
     async def sync():
+        if not app.device.client:
+            app.device.poke()
         return {"message": await app.device.sync_storage()}
 
     @api.get("/api/recordings")
-    def recordings():
+    def recordings(day: str = "all"):
+        """day: YYYY-MM-DD for one day (the page shows today by default), or 'all'."""
+        if day != "all":
+            return app.db.q("SELECT * FROM recordings WHERE substr(started,1,10)=? ORDER BY started DESC", (day[:10],))
         return app.db.q("SELECT * FROM recordings ORDER BY started DESC LIMIT 500")
+
+    @api.get("/api/days")
+    def days():
+        """Days that have recordings (newest first), with counts; today is always included."""
+        rows = app.db.q("SELECT substr(started,1,10) day, COUNT(*) n, SUM(COALESCE(speech_s,0)) speech_s, "
+                        "SUM(status='no speech') silent FROM recordings GROUP BY day ORDER BY day DESC")
+        today = datetime.now().date().isoformat()
+        if not rows or rows[0]["day"] != today:
+            rows.insert(0, {"day": today, "n": 0, "speech_s": 0, "silent": 0})
+        return rows
 
     @api.get("/api/recordings/{rid}")
     def recording(rid: str):
@@ -368,8 +385,11 @@ def build_api(app: App) -> FastAPI:
         return {"ok": True}
 
     @api.post("/api/recordings/delete-silent")
-    def delete_silent():
-        ids = [x["id"] for x in app.db.q("SELECT id FROM recordings WHERE status='no speech'")]
+    def delete_silent(day: str = "all"):
+        q, a = "SELECT id FROM recordings WHERE status='no speech'", ()
+        if day != "all":
+            q, a = q + " AND substr(started,1,10)=?", (day[:10],)
+        ids = [x["id"] for x in app.db.q(q, a)]
         return {"deleted": sum(_delete(i) for i in ids)}
 
     # ---------------------------------------------------------------- AI connections (keys never returned)
