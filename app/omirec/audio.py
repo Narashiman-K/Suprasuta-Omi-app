@@ -153,7 +153,9 @@ def prepare(rec_dir: Path, s: dict) -> dict:
         ogg = rec_dir / "mix.ogg"
     elif (rec_dir / "original.flac").exists():  # a lossless call: make that track now, for this step only
         ogg = rec_dir / "mix.tmp.wav"
-        write_call_mix(rec_dir / "original.flac", np.load(rec_dir / "channels.npy"), ogg)
+        m = json.loads((rec_dir / "meta.json").read_text(encoding="utf-8"))
+        write_call_mix(rec_dir / "original.flac", np.load(rec_dir / "channels.npy"), ogg,
+                       (float(m.get("gain_you", 1.0)), float(m.get("gain_others", 1.0))))
     try:
         return _prepare(rec_dir, ogg, s)
     finally:
@@ -161,7 +163,8 @@ def prepare(rec_dir: Path, s: dict) -> dict:
             ogg.unlink(missing_ok=True)
 
 
-def side_mix(L: np.ndarray, R: np.ndarray, sr: int, eL=None, eR=None, step: float = 0.05) -> np.ndarray:
+def side_mix(L: np.ndarray, R: np.ndarray, sr: int, eL=None, eR=None, step: float = 0.05,
+             gL: float = 1.0, gR: float = 1.0) -> np.ndarray:
     """Calls: one clear track from both sides. Each 50 ms leans to whichever side is louder (smoothed), so an
     echo of the other people in your microphone does not double their voices."""
     f = int(sr * step)
@@ -176,15 +179,15 @@ def side_mix(L: np.ndarray, R: np.ndarray, sr: int, eL=None, eR=None, step: floa
     w = np.repeat(w, f)
     n = len(L)
     w = np.concatenate([w, np.full(max(0, n - len(w)), w[-1] if len(w) else 0.5)])[:n]
-    return (1 - w) * L.astype(np.float32) + w * R.astype(np.float32)
+    return (1 - w) * L.astype(np.float32) * gL + w * R.astype(np.float32) * gR
 
 
-def write_call_mix(src: Path, chan: np.ndarray, out: Path):
+def write_call_mix(src: Path, chan: np.ndarray, out: Path, gains=(1.0, 1.0)):
     b = subprocess.run([config.ffmpeg_path(), "-v", "error", "-i", str(src), "-f", "s16le", "-ac", "2", "-ar", str(SR), "-"],
                        capture_output=True, check=True).stdout
     st = np.frombuffer(b, dtype="<i2").reshape(-1, 2)
     chan = chan.astype(np.float32)
-    mix = side_mix(st[:, 0], st[:, 1], SR, chan[0], chan[1])
+    mix = side_mix(st[:, 0], st[:, 1], SR, chan[0], chan[1], 0.05, *gains)
     import wave
     with wave.open(str(out), "wb") as w:
         w.setnchannels(1)

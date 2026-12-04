@@ -3,9 +3,12 @@
 //   app track: only the sound of one app and its child processes (the other people), or all laptop sound
 // Each track is a file of blocks [int64 QPC time in 100 ns][int32 frame count][int16 mono samples], flushed to
 // disk every second, so a crash loses at most a second. The app aligns the two tracks by the time stamps.
-// Usage: CallCapture --mic <file> --app <file> (--pid <id> | --system) [--parent <pid>]
+// Usage: CallCapture --mic <file> --app <file> (--pid <id> | --system) [--rest <file>] [--parent <pid>]
+//        --rest: a backup track of all sound except this helper, taken before the volume control (so it works
+//        with the speakers muted); used when the call app's own track turns out silent
 //        CallCapture --watch [--parent <pid>]   prints, every second, which processes have an active
-//        microphone session: {"ev":"mic","pids":[1234,5678]} (how calls are found)
+//        microphone session: {"ev":"mic","pids":[1234,5678],"render":[...]} (how calls are found; "render" lists
+//        processes playing sound, for diagnosis)
 // Stops when its standard input closes or the line "stop" arrives, or when the parent process ends.
 // Prints one JSON line per second: {"ev":"level","mic":0.012,"app":0.034}
 // Build: C:\Windows\Microsoft.NET\FrameworkArm64\v4.0.30319\csc.exe /nologo /optimize /out:CallCapture.exe CallCapture.cs
@@ -24,7 +27,7 @@ static class P
     [MTAThread]
     static int Main(string[] a)
     {
-        string mic = null, app = null; int pid = 0, parent = 0; bool sys = false, watch = false;
+        string mic = null, app = null, rest = null; int pid = 0, parent = 0; bool sys = false, watch = false;
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--mic") mic = a[++i];
@@ -33,12 +36,15 @@ static class P
             else if (a[i] == "--parent") parent = int.Parse(a[++i]);
             else if (a[i] == "--system") sys = true;
             else if (a[i] == "--watch") watch = true;
+            else if (a[i] == "--rest") rest = a[++i];
         }
         if (watch) return Watch(parent);
         try
         {
             Track m = mic == null ? null : Track.Mic(mic);
-            Track t = app == null ? null : (sys || pid == 0 ? Track.SystemLoopback(app) : Track.ProcessLoopback(app, pid));
+            Track t = app == null ? null : (sys || pid == 0 ? Track.SystemLoopback(app) : Track.ProcessLoopback(app, pid, false));
+            Track r = null;
+            if (rest != null) { try { r = Track.ProcessLoopback(rest, Process.GetCurrentProcess().Id, true); } catch (Exception e) { Say("{\"ev\":\"warn\",\"msg\":\"backup track: " + e.Message.Replace("\"", "'") + "\"}"); } }
             Say("{\"ev\":\"started\",\"app_mode\":\"" + (t == null ? "none" : t.Mode) + "\"}");
             var th = new Thread(() => { try { while (!stop) { var l = Console.ReadLine(); if (l == null || l.Trim() == "stop") break; } } catch { } stop = true; });
             th.IsBackground = true; th.Start();
@@ -48,12 +54,14 @@ static class P
                 bool any = false;
                 if (m != null) any |= m.Pump(ref micLvl);
                 if (t != null) any |= t.Pump(ref appLvl);
+                double restLvl = 0; if (r != null) any |= r.Pump(ref restLvl);
                 if (!any) Thread.Sleep(10);
                 if (sw.ElapsedMilliseconds >= 1000)
                 {
                     sw.Restart();
                     if (m != null) m.Flush();
                     if (t != null) t.Flush();
+                    if (r != null) r.Flush();
                     Say(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{{\"ev\":\"level\",\"mic\":{0:0.0000},\"app\":{1:0.0000}}}", micLvl, appLvl));
                     micLvl = appLvl = 0;
                     if (parent != 0) { try { if (Process.GetProcessById(parent).HasExited) stop = true; } catch { stop = true; } }
@@ -61,6 +69,7 @@ static class P
             }
             if (m != null) m.Close();
             if (t != null) t.Close();
+            if (r != null) r.Close();
             Say("{\"ev\":\"stopped\"}");
             return 0;
         }
@@ -79,10 +88,14 @@ static class P
         while (!stop)
         {
             var pids = new System.Collections.Generic.List<int>();
+            var rend = new System.Collections.Generic.List<int>();
             try
             {
+              foreach (int flow in new[] { 1, 0 })
+              {
+                var list = flow == 1 ? pids : rend;
                 var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-                IntPtr colp; Marshal.ThrowExceptionForHR(en.EnumAudioEndpoints(1, 1, out colp)); // capture, active
+                IntPtr colp; Marshal.ThrowExceptionForHR(en.EnumAudioEndpoints(flow, 1, out colp)); // capture or render, active
                 var col = (IMMDeviceCollection)Marshal.GetObjectForIUnknown(colp); Marshal.Release(colp);
                 uint n; col.GetCount(out n);
                 for (uint i = 0; i < n; i++)
@@ -98,13 +111,14 @@ static class P
                         IAudioSessionControl2 sc; se.GetSession(k, out sc);
                         int state; sc.GetState(out state);
                         uint p; sc.GetProcessId(out p);
-                        if (state == 1 && p != 0 && p != me && !pids.Contains((int)p)) pids.Add((int)p);
+                        if (state == 1 && p != 0 && p != me && !list.Contains((int)p)) list.Add((int)p);
                         Marshal.ReleaseComObject(sc);
                     }
                     Marshal.ReleaseComObject(se); Marshal.ReleaseComObject(mgr); Marshal.ReleaseComObject(d);
                 }
                 Marshal.ReleaseComObject(col); Marshal.ReleaseComObject(en);
-                Say("{\"ev\":\"mic\",\"pids\":[" + string.Join(",", pids) + "]}");
+              }
+                Say("{\"ev\":\"mic\",\"pids\":[" + string.Join(",", pids) + "],\"render\":[" + string.Join(",", rend) + "]}");
             }
             catch (Exception e) { Say("{\"ev\":\"error\",\"msg\":\"" + e.Message.Replace("\"", "'") + "\"}"); }
             if (parent != 0) { try { if (Process.GetProcessById(parent).HasExited) break; } catch { break; } }
@@ -167,12 +181,12 @@ class Track
         return Open(path, c, fmt, 0x00020000, "system"); // AUDCLNT_STREAMFLAGS_LOOPBACK
     }
 
-    public static Track ProcessLoopback(string path, int pid)
+    public static Track ProcessLoopback(string path, int pid, bool exclude)
     {
         IntPtr prm = Marshal.AllocHGlobal(12);
         Marshal.WriteInt32(prm, 0, 1);       // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
         Marshal.WriteInt32(prm, 4, pid);     // TargetProcessId
-        Marshal.WriteInt32(prm, 8, 0);       // PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+        Marshal.WriteInt32(prm, 8, exclude ? 1 : 0); // 0: include the target's process tree, 1: everything except it
         IntPtr pv = Marshal.AllocHGlobal(24);
         for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
         Marshal.WriteInt16(pv, 0, 65);       // VT_BLOB
@@ -190,7 +204,7 @@ class Track
         Marshal.WriteInt16(fmt, 0, 1); Marshal.WriteInt16(fmt, 2, 2); Marshal.WriteInt32(fmt, 4, 48000);
         Marshal.WriteInt32(fmt, 8, 48000 * 4); Marshal.WriteInt16(fmt, 12, 4); Marshal.WriteInt16(fmt, 14, 16); Marshal.WriteInt16(fmt, 16, 0);
         // LOOPBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY
-        return Open(path, (IAudioClient)o, fmt, 0x00020000 | 0x80000000 | 0x08000000, "process");
+        return Open(path, (IAudioClient)o, fmt, 0x00020000 | 0x80000000 | 0x08000000, exclude ? "all-but-self" : "process");
     }
 
     public bool Pump(ref double lvl)

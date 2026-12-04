@@ -252,18 +252,34 @@ def _encode(pcm: np.ndarray, ch: int, out: Path, bitrate: str):
         tmp.unlink(missing_ok=True)
 
 
+def _active_s(x: np.ndarray, thr: float = 0.003) -> float:
+    return float((_energy(x) > thr).sum() * FRAME)
+
+
+def _gain(x: np.ndarray, target: float = 0.06, most: float = 20.0) -> float:
+    """Level correction for one side: brings its speech to a normal level (median speech RMS about -24 dBFS),
+    never more than 20x and never so much that the loudest moment clips. The original file is not changed."""
+    e = _energy(x)
+    act = e[e > 0.002]
+    if len(act) < 20:
+        return 1.0
+    peak = float(np.abs(x).max()) / 32768.0 or 1e-6
+    return round(float(max(1.0, min(target / float(np.median(act)), most, 0.9 / peak))), 2)
+
+
 def finalize(folder: Path, s: dict) -> dict | None:
     """Lines up the two tracks and writes the files. Returns the finished meta, or None for a call shorter
     than the minimum (sent to the Recycle Bin). The raw tracks are removed only after the result plays back."""
     meta = read_meta(folder)
     mic, sr1 = read_cap(folder / "mic.cap")
     app, sr2 = read_cap(folder / "app.cap")
-    if not mic and not app:
+    rest, sr3 = read_cap(folder / "rest.cap")
+    if not mic and not app and not rest:
         n = 0
     else:
-        firsts = [b[0][0] for b in (mic, app) if b]
+        firsts = [b[0][0] for b in (mic, app, rest) if b]
         t0 = min(firsts)
-        ends = [b[-1][0] + int(len(b[-1][1]) * 1e7 / sr) for b, sr in ((mic, sr1), (app, sr2)) if b]
+        ends = [b[-1][0] + int(len(b[-1][1]) * 1e7 / sr) for b, sr in ((mic, sr1), (app, sr2), (rest, sr3)) if b]
         n = int(round((max(ends) - t0) * SR / 1e7))
     dur = n / SR
     if dur < float(s.get("call_min_s", 15)):
@@ -272,21 +288,29 @@ def finalize(folder: Path, s: dict) -> dict | None:
         log.info("call shorter than %.0f s discarded (%.1f s)", float(s.get("call_min_s", 15)), dur)
         return None
     L, R = _track(mic, sr1, t0, n), _track(app, sr2, t0, n)
+    if rest:  # the call app's own track was (nearly) silent: its sound is played by another process; use the backup
+        X = _track(rest, sr3, t0, n)
+        a_app, a_all = _active_s(R), _active_s(X)
+        if a_all > 2.0 and a_app < 0.5 * a_all:
+            R = X
+            meta["capture"] = "all sound except this app (the call app's own track was silent)"
+            log.info("call %s: app track had %.0f s of sound, backup %.0f s; using the backup", meta["id"], a_app, a_all)
+    gL, gR = _gain(L), _gain(R)
     flac = s.get("call_format", "flac") != "opus"
     orig = folder / ("original.flac" if flac else "original.ogg")
     _encode(np.stack([L, R], 1).reshape(-1), 2, orig, s.get("call_bitrate", "56k"))
-    eL, eR = _energy(L), _energy(R)
+    eL, eR = _energy(L) * gL, _energy(R) * gR  # loudness after level correction
     np.save(folder / "channels.npy", np.stack([eL, eR]).astype(np.float16))
     if not flac:  # with Opus, keep the one clear track for transcription; with FLAC it is made when needed
         from .audio import side_mix
-        mix = side_mix(L, R, SR, eL, eR, FRAME)
+        mix = side_mix(L, R, SR, eL, eR, FRAME, gL, gR)
         _encode(np.clip(mix, -32768, 32767).astype(np.int16), 1, folder / "mix.ogg", "48k")
     ok, note = verify_playable(orig, dur)
     if ok:
-        for f in ("mic.cap", "app.cap"):
+        for f in ("mic.cap", "app.cap", "rest.cap"):
             (folder / f).unlink(missing_ok=True)
     meta.update(duration_s=round(dur, 2), ended=datetime.fromisoformat(meta["started"]).timestamp() + dur,
-                verified=ok, verify_note=None if ok else note, status="saved", format=orig.suffix[1:],
+                verified=ok, verify_note=None if ok else note, status="saved", format=orig.suffix[1:], gain_you=gL, gain_others=gR,
                 you_s=round(float((eL > 0.01).sum() * FRAME), 1), others_s=round(float((eR > 0.01).sum() * FRAME), 1))
     meta["ended"] = datetime.fromtimestamp(meta["ended"]).isoformat(timespec="seconds")
     write_meta(folder, meta)
@@ -297,7 +321,7 @@ def unfinished() -> list[Path]:
     """Call folders left by a crash or power cut: tracks on disk but no finished file."""
     return [d for d in config.RECORDINGS.glob("*/*") if d.is_dir() and " call-" in d.name
             and (d / "meta.json").exists() and not (d / "original.ogg").exists() and not (d / "original.flac").exists()
-            and ((d / "mic.cap").exists() or (d / "app.cap").exists())]
+            and any((d / f).exists() for f in ("mic.cap", "app.cap", "rest.cap"))]
 
 
 # ------------------------------------------------------------------ recorder
@@ -312,6 +336,7 @@ class CallRecorder:
         self.busy = False
         self.suppress = None  # a call the owner stopped by hand: do not restart it until that call ends
         self.mic_pids: list[int] | None = None  # processes using a microphone right now (watcher)
+        self.render_pids: list[int] = []        # processes playing sound right now (for diagnosis)
         self._watch = None
 
     @property
@@ -346,6 +371,7 @@ class CallRecorder:
                     j = json.loads(line)
                     if j.get("ev") == "mic":
                         self.mic_pids = j["pids"]
+                        self.render_pids = j.get("render", [])
                 except Exception:
                     pass
             self.mic_pids = None
@@ -364,6 +390,12 @@ class CallRecorder:
                 self.detected = await asyncio.to_thread(detect, self.s, pids)
                 if not self.detected or (self.suppress and self.detected["id"] != self.suppress):
                     self.suppress = None
+                if self.cur:  # note which processes play sound during the call (shows where an app's call audio comes from)
+                    seen = self.cur.setdefault("render_seen", {})
+                    for p in self.render_pids:
+                        if p not in seen:
+                            ch = _chain(p)
+                            seen[p] = "" if not ch or ch[0][1] == "callcapture.exe" else " < ".join(n for _, n in ch[:4])
                 if self.cur and not self.cur["manual"]:
                     alive = self.cur["proc"].poll() is None
                     using = alive and await asyncio.to_thread(still_using, self.cur, pids)
@@ -380,7 +412,7 @@ class CallRecorder:
 
     def _spawn(self, folder: Path, d: dict, system: bool):
         args = [str(HELPER), "--mic", str(folder / "mic.cap"), "--app", str(folder / "app.cap"), "--parent", str(os.getpid())]
-        args += ["--system"] if system or not d.get("pid") else ["--pid", str(d["pid"])]
+        args += ["--system"] if system or not d.get("pid") else ["--pid", str(d["pid"]), "--rest", str(folder / "rest.cap")]
         p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         first = p.stdout.readline()
@@ -452,6 +484,13 @@ class CallRecorder:
                 c["proc"].kill()
             await self.app.device.pause_for_call(False)
             self.app.on_state()
+            try:
+                m = read_meta(c["folder"])
+                m["sound_from"] = sorted(set(v for v in c.get("render_seen", {}).values() if v))
+                m["app_pid"] = c.get("pid")
+                write_meta(c["folder"], m)
+            except Exception:
+                pass
             meta = await asyncio.to_thread(finalize, c["folder"], self.s)
             if meta:
                 self.app.on_recording_closed(meta, c["folder"])

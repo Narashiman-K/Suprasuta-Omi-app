@@ -86,3 +86,30 @@ def test_side_mix_takes_the_louder_side():
     R = np.r_[np.zeros(sr), np.full(sr, 6000)].astype(np.int16)         # then the other side
     m = side_mix(L, R, sr)
     assert abs(m[sr // 2] - 8000) < 50 and abs(m[sr + sr // 2] - 6000) < 400
+
+
+def test_level_correction_raises_quiet_speech_without_clipping():
+    sr = 48000
+    quiet = (np.sin(np.arange(sr * 4) / 7) * 150).astype(np.int16)     # about -46 dBFS
+    g = calls._gain(quiet)
+    assert 10 <= g <= 20
+    loud = (np.sin(np.arange(sr * 4) / 7) * 30000).astype(np.int16)
+    assert calls._gain(loud) == 1.0
+    spiky = quiet.copy(); spiky[1000] = 20000                          # one loud click limits the gain
+    assert calls._gain(spiky) <= 0.9 * 32768 / 20000 + 0.01
+
+
+def test_backup_track_used_when_app_track_is_silent(tmp_path, monkeypatch):
+    from omirec.archive import write_meta
+    monkeypatch.setattr(calls, "verify_playable", lambda p, d: (True, ""))
+    monkeypatch.setattr(calls, "_encode", lambda pcm, ch, out, br: out.write_bytes(b"x"))
+    sr, sec = 48000, 20
+    voice = (np.sin(np.arange(sr * sec) / 5) * 3000).astype(np.int16)
+    _cap(tmp_path / "mic.cap", [(0, np.zeros(sr * sec, np.int16))])
+    _cap(tmp_path / "app.cap", [(0, np.zeros(sr * sec, np.int16))])
+    _cap(tmp_path / "rest.cap", [(0, voice)])
+    write_meta(tmp_path, {"id": "x", "started": "2026-12-04T10:00:00", "source": "call-whatsapp"})
+    m = calls.finalize(tmp_path, {"call_min_s": 15})
+    assert "silent" in m["capture"]
+    ch = np.load(tmp_path / "channels.npy").astype(np.float32)
+    assert ch[1].mean() > 0.05 and ch[0].max() == 0
