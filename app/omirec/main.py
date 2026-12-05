@@ -690,6 +690,19 @@ async def amain(no_browser=False):
 
 def main():
     config.ensure_dirs()
+    # already running (it starts with Windows)? Then just show it and leave: a second copy cannot use the same
+    # address and would otherwise linger in the background
+    try:
+        import json as _json
+        import socket
+        port = int(_json.loads(config.SETTINGS_PATH.read_text(encoding="utf-8")).get("port", 8765)) \
+            if config.SETTINGS_PATH.exists() else 8765
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            if "--no-browser" not in sys.argv:
+                webbrowser.open(f"http://127.0.0.1:{port}")
+            return
+    except OSError:
+        pass
     if os.name == "nt":  # never let a crashing helper (ffmpeg) pop up a Windows error dialog
         import ctypes
         ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
@@ -701,7 +714,12 @@ def main():
     h = RotatingFileHandler(config.LOG_PATH, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
     logging.basicConfig(level=logging.INFO, handlers=[h, logging.StreamHandler()],
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    asyncio.run(amain(no_browser="--no-browser" in sys.argv))
+    try:
+        asyncio.run(amain(no_browser="--no-browser" in sys.argv))
+    except BaseException:
+        logging.getLogger("omirec").exception("the app stopped")
+    finally:
+        os._exit(0)  # never leave background threads running after the app has stopped
 
 
 if __name__ == "__main__":
