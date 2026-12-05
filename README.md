@@ -1,4 +1,4 @@
-# Suprasūtā Omi Recorder
+﻿# Suprasūtā Omi Recorder
 
 Personal app for the Omi pendant. It records conversations, keeps the original audio untouched, separates and recognises speakers, and writes multilingual transcripts in each speaker's own language and script, with optional translation.
 
@@ -10,6 +10,7 @@ Release **2026122.0** (Windows and web). Release names are <year><month><major>.
 |---|---|
 | Start the app (tray icon + browser page at http://127.0.0.1:8765) | `run.bat` |
 | Start with a log window (if something looks wrong) | `run-debug.bat` |
+| Stop every copy of the app and free its port (if it will not start or seems stuck), then start it again | `killstraycopiesreleaseports.bat` |
 | Run the automated tests | `run-tests.bat` |
 | Rebuild the runtime from scratch (only if `runtime\` is deleted) | `scripts\setup.ps1` (right-click, Run with PowerShell) |
 
