@@ -17,6 +17,16 @@ log = logging.getLogger("omirec.device")
 GAP_NEW_RECORDING_S = 600  # a gap this long in offline audio starts a new recording
 
 
+def _stay_awake(on: bool):
+    """Keep Windows from sleeping on its own while a sync runs (closing the lid still sleeps)."""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+    except Exception:
+        pass
+
+
 class DeviceManager:
     def __init__(self, settings: dict, on_closed: Callable[[dict, Path], None], on_state: Callable[[], None], db=None):
         self.db = db
@@ -268,6 +278,7 @@ class DeviceManager:
         self.stop_sync = False
         self._set(syncing=True, sync_progress="Checking pendant storage", sync_pct=0)
         fast = self._fast_link(True)
+        _stay_awake(True)  # a long sync must not be cut by Windows going to sleep on its own
         # live audio shares the Bluetooth link; pause it so the copy runs faster. The pendant keeps what it
         # hears meanwhile in its own memory, and that is copied by the next sync (nothing is lost)
         live_paused = False
@@ -286,6 +297,7 @@ class DeviceManager:
             return f"failed: {e}"
         finally:
             self._set(syncing=False, sync_progress="", sync_pct=None)
+            _stay_awake(False)
             if fast:
                 self._fast_link(False, fast)
             if live_paused and not self.call_pause and self.client:
