@@ -39,13 +39,15 @@ class Tray:
         elif state.get("recording"):
             key, tip = "recording", "Omi Recorder: RECORDING"
         elif state.get("syncing"):
-            key, tip = "syncing", "Omi Recorder: syncing pendant"
+            key, tip = "syncing", "Omi Recorder: syncing pendant" + (f" {state['sync_pct']}%" if state.get("sync_pct") is not None else "")
         elif state.get("connection") == "connected":
             key, tip = "connected", "Omi Recorder: connected, not recording"
         elif state.get("connection") == "released":
             key, tip = "off", "Omi Recorder: pendant released for your phone"
         else:
             key, tip = "off", "Omi Recorder: disconnected"
+        if key == "syncing" and key == self.current:
+            self.icon.title = tip
         if key != self.current:
             self.current = key
             self.icon.icon = _icon(COLOURS[key])

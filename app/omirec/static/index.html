@@ -144,8 +144,17 @@ h2.hd{white-space:nowrap}h2 .corner{white-space:nowrap}
 h2 .pctl{margin-left:6px}h2 .pctl .vol{width:56px}
 @media(min-width:1201px){main{grid-template-columns:minmax(270px,320px) minmax(0,1fr) minmax(330px,390px);gap:12px;padding:12px 14px}.col{gap:12px}
  .c-list .body{max-height:calc(100vh - 140px)}.col-r{top:62px}}
+
+.syncbar{position:sticky;top:50px;z-index:4;display:flex;align-items:center;gap:10px;margin:0;padding:6px 14px;background:color-mix(in oklab,#d97706 14%,var(--raised));border-bottom:1px solid color-mix(in oklab,#d97706 45%,var(--line))}
+.syncbar.done{background:color-mix(in oklab,#16a34a 12%,var(--raised));border-bottom-color:color-mix(in oklab,#16a34a 40%,var(--line))}
+.sbdot{width:9px;height:9px;border-radius:50%;background:#d97706;flex:none;animation:sbp 1.2s ease-in-out infinite}.syncbar.done .sbdot{background:#16a34a;animation:none}
+@keyframes sbp{50%{opacity:.25}}
+.sbmain{flex:1;min-width:0}.sbtext{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.syncbar .bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:3px}.syncbar .bar i{display:block;height:100%;width:0;background:#d97706;transition:width .6s}
+.syncbar.done .bar i{background:#16a34a}.sbpct{font-weight:700;color:#d97706;font-size:13px;min-width:38px;text-align:right}
 </style></head><body>
 <header><img id="logo" src="/static/logo.png" alt=""><h1>Suprasūtā Omi Recorder</h1><span class="mute" id="rel"></span><span class="pill" id="pill"><i></i><span>…</span></span><span class="fwh" id="fwHead"><button class="mini" id="aiBtn" onclick="openAI()">🤖 Connect to AI</button><span class="vsep"></span><span id="fw">Firmware</span><button class="mini" onclick="fwCheck()">Check for update</button><button id="fwBtn" class="mini p" style="display:none" onclick="fwUpdate()">Update firmware</button></span></header>
+<div id="syncBar" class="syncbar" style="display:none"><span class="sbdot"></span><div class="sbmain"><div class="sbtext"><b id="sbTitle">Syncing pendant</b> <span id="sbMsg"></span></div><div class="bar"><i id="sbFill"></i></div></div><span id="sbPct" class="sbpct"></span><button class="mini danger" id="sbStop" onclick="stopSync()" title="Stop safely: everything already copied is saved; the rest stays on the pendant for the next sync">■ Stop sync</button><button class="mini" id="sbClose" onclick="$('#syncBar').style.display='none';sbDone=null" style="display:none">✕</button></div>
 <main><div class="col">
 <section class="card c-pendant lit" data-k="pendant"><h2 class="hd"><b>◉</b>Pendant<span class="corner" id="devMeta"></span><i class="chev">▾</i></h2><div class="body">
  <div id="dev" class="mute">Loading…</div>
@@ -245,8 +254,8 @@ async function status(){try{st=await j('/api/status');}catch(e){return}
   else{$('#fw').innerHTML=`Firmware ${esc(k.current)} · <span class="up">${esc(k.latest)} available</span>`;$('#fwBtn').style.display=f.busy?'none':''}}
  else $('#fw').textContent=fv?`Firmware ${fv}`:'Firmware';
  if(f.busy)showOv('fw','Updating pendant firmware. Do not close this window.',f.status+' · keep the pendant next to the laptop',f.pct??0);
- else if(d.syncing)showOv('sync','Copying recordings from the pendant',d.sync_progress||'Keep the pendant close',d.sync_pct??0);
  else if(ovMode==='fw'||ovMode==='sync')closeOv();
+ syncBar(d);
  if(seenResult===null)seenResult=f.result_id;else if(f.result_id!==seenResult){seenResult=f.result_id;showOv('result',f.result||'Finished')}}
 async function scan(){showOv('scan','Looking for your Omi pendant','Keep it close, with the phone app closed');try{const r=await post('/api/device/scan');
  $('#found').innerHTML=r.length?r.map(x=>`<button onclick="use('${x.address}')">${esc(x.name)} (${x.rssi} dBm)</button>`).join(' '):'No Omi found.'}finally{closeOv()}}
@@ -257,7 +266,18 @@ async function renameDev(){const cur=st.settings.device_label||st.info.model||'O
 async function toggleConn(){const on=!st.settings.auto_connect;if(!on&&!confirm('Disconnect the pendant so your phone can use it? Recording on this laptop stops until you press Connect.'))return;
  await post('/api/device/connect/'+(on?'on':'off'));status()}
 async function toggleLive(){await post('/api/live/'+(st.device.recording?'off':'on'));status()}
-async function sync(){showOv('sync','Copying recordings from the pendant','Starting',0);const r=await post('/api/sync').catch(e=>({message:e.message}));closeOv();showOv('result',r.message)}
+async function sync(){const r=await post('/api/sync').catch(e=>({message:e.message}));if(!/started|already/i.test(r.message))showOv('result',r.message);status()}
+async function stopSync(){$('#sbStop').disabled=true;$('#sbMsg').textContent='Stopping safely, saving the last blocks…';await post('/api/sync/stop')}
+/* sync runs in the background: a slim bar under the header, the rest of the app stays usable */
+let sbWas=false,sbDone=null;
+function syncBar(d){const b=$('#syncBar');
+ if(d.syncing){sbWas=true;sbDone=null;b.style.display='';b.classList.remove('done');$('#sbTitle').textContent='Syncing pendant';
+  const m=d.sync_progress||'Starting';if($('#sbMsg').textContent!==m)$('#sbMsg').textContent=m;$('#sbMsg').title=m+'. Live recording is paused during the sync; the pendant keeps what it hears and the next sync copies it.';
+  const p=d.sync_pct??0;$('#sbFill').style.width=p+'%';$('#sbPct').textContent=p+'%';$('#sbStop').style.display='';$('#sbClose').style.display='none';
+  if(!/Stopping/.test(m))$('#sbStop').disabled=false}
+ else if(sbWas){sbWas=false;sbDone=Date.now();b.classList.add('done');$('#sbTitle').textContent='Sync finished';$('#sbMsg').textContent=d.message||'';$('#sbMsg').title=d.message||'';
+  $('#sbFill').style.width='100%';$('#sbPct').textContent='';$('#sbStop').style.display='none';$('#sbClose').style.display='';list()}
+ else if(!sbDone)b.style.display='none'}
 /* ---- AI connections: keys are sent once to this laptop's app and never come back */
 let aiSt=null;
 async function openAI(){$('#aiDlg').classList.add('show');await drawAI()}

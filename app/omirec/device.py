@@ -31,6 +31,7 @@ class DeviceManager:
         self._live: RecordingWriter | None = None
         self._asm = P.FrameAssembler()
         self._live_paused = not settings.get("live_capture", True)
+        self.stop_sync = False   # set by the Stop button: ask the pendant to stop, keep everything already sent
         self.call_pause = False  # during a call the app stops listening; the pendant records to its own memory
         self._stop = False
         self._storage_q: asyncio.Queue | None = None
@@ -264,8 +265,19 @@ class DeviceManager:
             msg = f"Firmware {fw}: offline sync for this firmware is not supported yet"
             self._set(message=msg)
             return msg
-        self._set(syncing=True, sync_progress="Checking pendant storage")
+        self.stop_sync = False
+        self._set(syncing=True, sync_progress="Checking pendant storage", sync_pct=0)
         fast = self._fast_link(True)
+        # live audio shares the Bluetooth link; pause it so the copy runs faster. The pendant keeps what it
+        # hears meanwhile in its own memory, and that is copied by the next sync (nothing is lost)
+        live_paused = False
+        if not self.call_pause and self.client:
+            try:
+                self._close_live("sync")
+                await self.client.stop_notify(P.AUDIO_DATA)
+                live_paused = True
+            except Exception:
+                pass
         try:
             return await self._sync_ring()
         except Exception as e:
@@ -276,6 +288,11 @@ class DeviceManager:
             self._set(syncing=False, sync_progress="", sync_pct=None)
             if fast:
                 self._fast_link(False, fast)
+            if live_paused and not self.call_pause and self.client:
+                try:
+                    await self.client.start_notify(P.AUDIO_DATA, self._on_audio)
+                except Exception:
+                    log.exception("could not resume live audio after the sync")
             for u in (P.STORAGE_DATA, P.STORAGE_CONTROL):
                 try:
                     await self.client.stop_notify(u)
@@ -301,10 +318,24 @@ class DeviceManager:
             r = dev.request_preferred_connection_parameters(PCP.throughput_optimized)
             log.info("bluetooth link: throughput mode requested (status %s), mtu %s", getattr(r, "status", "?"),
                      getattr(self.client, "mtu_size", "?"))
+            self._log_link(dev)
             return r
         except Exception as e:
             log.info("bluetooth throughput mode not available: %s", e)
             return None
+
+    def _log_link(self, dev=None):
+        """What Windows actually agreed with the pendant (Windows 11): interval in 1.25 ms units, and the radio mode."""
+        try:
+            dev = dev or getattr(getattr(self.client, "_backend", None), "_requester", None)
+            p = dev.get_connection_parameters()
+            phy = dev.get_connection_phy()
+            log.info("bluetooth link now: interval %.2f ms, latency %s, timeout %s ms, phy tx %s rx %s",
+                     p.connection_interval * 1.25, p.connection_latency, p.link_timeout * 10,
+                     "2M" if phy.transmit_info.is_uncoded_2m_phy else ("1M" if phy.transmit_info.is_uncoded_1m_phy else "coded"),
+                     "2M" if phy.receive_info.is_uncoded_2m_phy else ("1M" if phy.receive_info.is_uncoded_1m_phy else "coded"))
+        except Exception as e:
+            log.info("bluetooth link details not available: %s", e)
 
     async def _wait(self, opcodes: tuple[int, ...], timeout: float) -> bytes | None:
         end = time.monotonic() + timeout
@@ -347,6 +378,7 @@ class DeviceManager:
         if not info:
             raise RuntimeError("pendant did not answer the storage INFO command")
         log.info("ring info %s via %s", info, cmd_char)
+        self._cmd_char = cmd_char
         if info.dropped:
             log.warning("pendant reports %s dropped packets", info.dropped)
         expected = info.write_seq - info.read_seq
@@ -377,6 +409,7 @@ class DeviceManager:
                         self.on_closed(m, x.dir)
                 raise
             done, records = self._last_done, self._last_records
+            stopped = self.stop_sync
             for x, ks in writers:
                 m = x.close()
                 ok, why = (True, "no audio in these blocks") if m["frames"] == 0 else \
@@ -391,15 +424,18 @@ class DeviceManager:
                 metas.append((m, x))
             if asm.resyncs:
                 log.warning("sync pass %s: %s damaged spots recovered (%s bytes lost)", attempt, asm.resyncs, asm.skipped_bytes)
+            if stopped:
+                break
             if not done or done[0] != 0:
                 raise RuntimeError(f"pendant reported an incomplete transfer ({done})")
             expected = done[1] - info.read_seq
             if len(covered) >= expected or asm.resyncs == 0:
                 break
-        if len(covered) < expected:
+        stopped = self.stop_sync
+        if len(covered) < expected and not stopped:
             problems.append(f"{expected - len(covered)} of {expected} blocks were damaged in transfer; they stay on the pendant")
         cleared = False
-        if not problems:
+        if not problems and done:
             use_id = info.ring_id if (info.caps & P.CAP_RING_ID and info.ring_id is not None) else None
             await c.write_gatt_char(cmd_char, P.encode_advance(done[1], use_id), response=True)
             ack = await self._wait((P.NOTIFY_ACK,), 5.0)
@@ -420,8 +456,12 @@ class DeviceManager:
                 except Exception:
                     pass
         records = len(covered)
-        msg = (f"Synced {len(metas)} recording(s), {records} blocks. "
-               + ("Pendant space freed." if cleared else "Pendant NOT cleared: " + "; ".join(problems)))
+        if stopped:
+            msg = (f"Sync stopped by you: {records:,} blocks copied and saved in {len(metas)} recording(s). "
+                   "The rest stays on the pendant; the next sync carries on from there.")
+        else:
+            msg = (f"Synced {len(metas)} recording(s), {records:,} blocks. "
+                   + ("Pendant space freed." if cleared else "Pendant NOT cleared: " + "; ".join(problems)))
         self._set(message=msg)
         return msg
 
@@ -430,11 +470,22 @@ class DeviceManager:
         """One read pass: fills `writers` with (RecordingWriter, block keys) as blocks arrive."""
         import hashlib
         w, keys, last_ts, records, done = None, None, 0, 0, None
-        t_start = time.monotonic()
+        t_start, stop_sent = time.monotonic(), False
         try:
             while True:
-                v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
+                if self.stop_sync and not stop_sent:
+                    # the firmware's own stop: it finishes what is in flight, which is still received below
+                    stop_sent = True
+                    self._set(sync_progress=f"Stopping: saving the last blocks ({records:,} copied)")
+                    try:
+                        await self.client.write_gatt_char(self._cmd_char, bytes([P.CMD_STOP]), response=True)
+                    except Exception:
+                        log.warning("stop command not accepted")
+                v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK),
+                                     6.0 if stop_sent else 20.0)
                 if v is None:
+                    if stop_sent:
+                        break  # quiet after the stop: everything sent has arrived
                     raise RuntimeError("transfer stalled (no data for 20 s)")
                 op = v[0]
                 if op == P.NOTIFY_READ_BEGIN:
@@ -473,6 +524,8 @@ class DeviceManager:
                         w.frame(fr)
                     keys.append(key)
                     if records % 200 == 0:
+                        if records % 6000 == 0:
+                            self._log_link()
                         el = time.monotonic() - t_start
                         rate = records / el if el > 5 else 0
                         left = (expected - records) / rate if rate else 0

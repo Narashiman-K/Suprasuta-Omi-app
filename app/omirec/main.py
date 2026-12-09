@@ -288,7 +288,16 @@ def build_api(app: App) -> FastAPI:
     async def sync():
         if not app.device.client:
             app.device.poke()
-        return {"message": await app.device.sync_storage()}
+            return {"message": "Pendant not connected yet; it syncs by itself once it connects."}
+        if app.device.state.get("syncing"):
+            return {"message": "A sync is already running (see the bar at the top)."}
+        asyncio.create_task(app.device.sync_storage())  # runs in the background; the page stays usable
+        return {"message": "Sync started. Progress shows in the bar at the top; you can keep using the app."}
+
+    @api.post("/api/sync/stop")
+    def sync_stop():
+        app.device.stop_sync = True
+        return {"ok": True}
 
     @api.get("/api/recordings")
     def recordings(day: str = "all"):
