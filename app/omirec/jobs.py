@@ -57,13 +57,38 @@ class Worker(threading.Thread):
                     raise KeyError("recording missing")
                 self._run(j, rec[0])
                 self.db.job_done(j["id"], "done")
+            except Preempted:
+                # a "Transcribe now" arrived: this background job waits and runs again afterwards
+                self.db.x("UPDATE jobs SET status='queued' WHERE id=?", (j["id"],))
+                log.info("job %s paused for a job asked for now", j["id"])
             except Exception as e:
-                log.exception("job %s failed", j["id"])
-                self.db.job_done(j["id"], "failed", str(e)[:500])
-                self.db.set_status(j["rec_id"], "error", str(e)[:300])
-                if j["attempts"] < 2:  # retry later
-                    self.db.enqueue(j["rec_id"], j["kind"], datetime.now() + timedelta(minutes=10))
+                from concurrent.futures.process import BrokenProcessPool
+                crashed = isinstance(e, BrokenProcessPool)
+                if crashed:  # the helper process died: never reuse it, start a fresh one for the next job
+                    self._drop_pool()
+                log.exception("job %s failed%s", j["id"], " (helper process crashed)" if crashed else "")
+                why = ("The speech engine stopped unexpectedly on this recording. " if crashed else "") + str(e)[:400]
+                if j["attempts"] < 2:  # same row again: at most 3 tries in all
+                    self.db.retry_later(j["id"], why, 1 if crashed else 10)
+                    self.db.set_status(j["rec_id"], "retrying", why[:300])
+                else:
+                    self.db.job_done(j["id"], "failed", why)
+                    self.db.set_status(j["rec_id"], "error", why[:300])
             self._progress("")
+
+    def _drop_pool(self):
+        """Stop the helper process now (a crash, or a job asked for now must start straight away)."""
+        p, self.pool = self.pool, None
+        if p is not None:
+            for proc in list(getattr(p, "_processes", {}).values()):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                p.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
 
     def _run(self, j, rec):
         """Hands the job to a child process and relays its progress messages."""
@@ -73,7 +98,15 @@ class Worker(threading.Thread):
             self.pool = ProcessPoolExecutor(max_workers=1, mp_context=mp.get_context("spawn"))
             self.q = mp.Manager().Queue()
         fut = self.pool.submit(_child, j, rec, self.sref(), self.keys, self.q)
+        last_check = time.time()
         while not fut.done():
+            # the slow lane only: a background job steps aside when "Transcribe now" is pressed
+            if self.kinds is None and not (j["priority"] or 0) and time.time() - last_check > 2:
+                last_check = time.time()
+                if self.db.q("SELECT 1 FROM jobs WHERE status='queued' AND COALESCE(priority,0)>0 AND run_after<=? "
+                             "AND kind <> 'prepare' LIMIT 1", (datetime.now().isoformat(),)):
+                    self._drop_pool()
+                    raise Preempted()
             try:
                 m = self.q.get(timeout=0.5)
             except Exception:
@@ -84,6 +117,10 @@ class Worker(threading.Thread):
                 self._progress(m)
         fut.result()  # re-raises a failure from the child
 
+
+
+class Preempted(Exception):
+    pass
 
 
 def _child(j, rec, s, keys, q):

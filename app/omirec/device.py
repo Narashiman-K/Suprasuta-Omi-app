@@ -265,6 +265,7 @@ class DeviceManager:
             self._set(message=msg)
             return msg
         self._set(syncing=True, sync_progress="Checking pendant storage")
+        fast = self._fast_link(True)
         try:
             return await self._sync_ring()
         except Exception as e:
@@ -273,11 +274,37 @@ class DeviceManager:
             return f"failed: {e}"
         finally:
             self._set(syncing=False, sync_progress="", sync_pct=None)
+            if fast:
+                self._fast_link(False, fast)
             for u in (P.STORAGE_DATA, P.STORAGE_CONTROL):
                 try:
                     await self.client.stop_notify(u)
                 except Exception:
                     pass
+
+    def _fast_link(self, on: bool, req=None):
+        """Windows normally runs Bluetooth Low Energy in a power-saving mode that moves only about 9 KB a
+        second. During a sync, ask for its throughput mode (Windows 11); afterwards go back to normal, which is
+        kinder to the pendant's battery. Returns the request to release later, or None if not available."""
+        if not on:
+            try:
+                req.close()
+                log.info("bluetooth link back to balanced")
+            except Exception:
+                pass
+            return None
+        try:
+            from winrt.windows.devices.bluetooth import BluetoothLEPreferredConnectionParameters as PCP
+            dev = getattr(getattr(self.client, "_backend", None), "_requester", None)
+            if dev is None:
+                return None
+            r = dev.request_preferred_connection_parameters(PCP.throughput_optimized)
+            log.info("bluetooth link: throughput mode requested (status %s), mtu %s", getattr(r, "status", "?"),
+                     getattr(self.client, "mtu_size", "?"))
+            return r
+        except Exception as e:
+            log.info("bluetooth throughput mode not available: %s", e)
+            return None
 
     async def _wait(self, opcodes: tuple[int, ...], timeout: float) -> bytes | None:
         end = time.monotonic() + timeout
@@ -403,6 +430,7 @@ class DeviceManager:
         """One read pass: fills `writers` with (RecordingWriter, block keys) as blocks arrive."""
         import hashlib
         w, keys, last_ts, records, done = None, None, 0, 0, None
+        t_start = time.monotonic()
         try:
             while True:
                 v = await self._wait((P.NOTIFY_DATA, P.NOTIFY_DONE, P.NOTIFY_READ_BEGIN, P.NOTIFY_ACK), 20.0)
@@ -445,7 +473,12 @@ class DeviceManager:
                         w.frame(fr)
                     keys.append(key)
                     if records % 200 == 0:
-                        self._set(sync_progress=f"Downloaded {records} of {expected} blocks",
+                        el = time.monotonic() - t_start
+                        rate = records / el if el > 5 else 0
+                        left = (expected - records) / rate if rate else 0
+                        eta = (f" · {rate:.0f} blocks/s · about {int(left // 3600)} h {int(left % 3600 // 60)} min left"
+                               if left >= 3600 else f" · {rate:.0f} blocks/s · about {int(left // 60) + 1} min left") if rate else ""
+                        self._set(sync_progress=f"Downloaded {records:,} of {expected:,} blocks{eta}",
                                   sync_pct=min(99, records * 100 // max(1, expected)))
         finally:
             if w is not None:

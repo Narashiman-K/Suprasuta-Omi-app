@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -45,6 +45,10 @@ class DB:
         self.c.row_factory = sqlite3.Row
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
+        try:  # "Transcribe now" goes ahead of overnight work (2026122.0)
+            self.c.execute("ALTER TABLE jobs ADD COLUMN priority INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
         for col in ("t0 REAL", "t1 REAL"):  # where the sample is, to play it back (2026122.0)
             try:
                 self.c.execute(f"ALTER TABLE voice_samples ADD COLUMN {col}")
@@ -76,14 +80,20 @@ class DB:
         self.x("UPDATE recordings SET status=?, note=COALESCE(?,note) WHERE id=?", (status, note, rid))
 
     # jobs
-    def enqueue(self, rid, kind, run_after: datetime):
+    def enqueue(self, rid, kind, run_after: datetime, priority: int = 0):
         self.x("DELETE FROM jobs WHERE rec_id=? AND kind=? AND status='queued'", (rid, kind))
-        self.x("INSERT INTO jobs(rec_id,kind,status,run_after,updated) VALUES(?,?,?,?,?)",
-               (rid, kind, "queued", run_after.isoformat(), datetime.now().isoformat()))
+        self.x("INSERT INTO jobs(rec_id,kind,status,run_after,updated,priority) VALUES(?,?,?,?,?,?)",
+               (rid, kind, "queued", run_after.isoformat(), datetime.now().isoformat(), priority))
 
     def due_jobs(self):
-        return self.q("SELECT * FROM jobs WHERE status='queued' AND run_after<=? ORDER BY id",
-                      (datetime.now().isoformat(),))
+        """Jobs ready to run: ones asked for now first, then the oldest."""
+        return self.q("SELECT * FROM jobs WHERE status='queued' AND run_after<=? "
+                      "ORDER BY COALESCE(priority,0) DESC, run_after, id", (datetime.now().isoformat(),))
+
+    def retry_later(self, jid, error, minutes=10):
+        """Same job row again later (attempts kept), so a failing job cannot multiply."""
+        self.x("UPDATE jobs SET status='queued', error=?, attempts=attempts+1, run_after=?, updated=? WHERE id=?",
+               (error, (datetime.now() + timedelta(minutes=minutes)).isoformat(), datetime.now().isoformat(), jid))
 
     def job_done(self, jid, status, error=None):
         self.x("UPDATE jobs SET status=?, error=?, attempts=attempts+1, updated=? WHERE id=?",

@@ -340,8 +340,8 @@ def build_api(app: App) -> FastAPI:
         kind = "cloud" if w.when == "cloud" else "transcribe"
         if w.when == "cloud":
             when = datetime.now()
-        app.db.enqueue(rid, kind, when)
-        app.db.set_status(rid, "queued" + (" overnight" if w.when == "overnight" else ""))
+        app.db.enqueue(rid, kind, when, priority=0 if w.when == "overnight" else 1)
+        app.db.set_status(rid, "queued" + (" overnight" if w.when == "overnight" else " (next)"))
         return {"ok": True, "run_after": when.isoformat()}
 
     @api.get("/api/recordings/{rid}/mp3/{kind}")
