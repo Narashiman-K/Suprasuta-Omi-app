@@ -328,6 +328,17 @@ def process(db, rid: str, rec_dir: Path, s: dict, keys: dict, progress=lambda m:
             note = cloud.warning
         except CloudQuotaLow as e:
             note = f"{e} {len(cloud_idx)} uncertain parts kept from the offline engine; use 'Re-check with cloud' later."
+        except Exception as e:
+            if not force_cloud:
+                raise
+            note = f"The cloud could not be reached ({str(e)[:120]}); the offline engine was used."
+    if force_cloud:  # night batch with the cloud: any part the cloud did not give back is done offline
+        todo = [i for i, r in enumerate(results) if not r]
+        if todo:
+            progress(f"Transcribing {len(todo)} parts offline (the cloud did not return them)")
+            for i, r in zip(todo, get_whisper(s["asr_model"]).transcribe([clips[i] for i in todo])):
+                r["engine"] = "offline:whisper-large-v3-turbo"
+                results[i] = r
 
     db.x("DELETE FROM segments WHERE rec_id=?", (rid,))
     segs = []

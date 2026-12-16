@@ -1,4 +1,4 @@
-# Decisions and open questions
+﻿# Decisions and open questions
 
 Last updated: 2 December 2026
 
@@ -53,6 +53,9 @@ Last updated: 2 December 2026
 | 44 | Pendant during calls | The app stops listening (Bluetooth audio notifications off), so the pendant keeps that time in its own memory; it syncs later and a pendant recording that is at least 80% inside call times is kept but not transcribed. |
 | 45 | Pendant clock | The app sets the pendant's clock on every connect (Omi time sync service 19b10031, uint32 epoch seconds, little-endian), as the official app does. It was found 33 minutes fast on 3 Dec 2026. |
 | 46 | Web calls | Manual only (browsers cannot see other apps): getDisplayMedia (tab or screen sound) on the right, microphone on the left, MediaRecorder Opus 56k, one-second pieces saved at once and recovered after a crash. Stored as original.webm (browsers cannot write Ogg). |
+
+| 47 | Night transcription | Transcription runs by itself only 22:00 to 06:00 (setting): every new recording with speech, calls first, each recording separately plus a combined Merged\<day> transcript.md. Daytime only by Transcribe now (always at once, ahead of everything) or by scheduling selected recordings for tonight. Night engine Gemini with offline fallback (offline runs about 7x real time here, too slow for a night of audio); a job still running at 06:00 pauses and carries on the next night; Windows kept awake on mains power. |
+| 48 | Calls with headphones | 15 Dec 2026: a WhatsApp call with Bluetooth headphones gave silent app and backup tracks, because the headset's call output is not reachable per app. Every microphone and sound output is now recorded too; the finish keeps the microphone with most speech and the far side from the app, the backup, or the outputs, in that order. One recording per call; level correction to about -20 dBFS (up to 30x) with a soft limiter, applied to the finished file. |
 
 ## Open questions
 

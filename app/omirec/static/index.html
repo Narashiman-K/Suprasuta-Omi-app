@@ -74,7 +74,7 @@ main{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr) minmax
  background:radial-gradient(260px circle at var(--mx,50%) var(--my,50%),rgb(var(--glow)/.16),transparent 65%)}
 .lit:hover::before{opacity:1}
 .card>*{position:relative}
-.c-pendant{--el:#3b82c4}.c-fw{--el:#e0612b}.c-who{--el:#3f9a4a}.c-list{--el:#1f9a96}.c-detail{--el:#5b4cc4}
+.c-pendant{--el:#3b82c4}.c-night{--el:#4f46e5}.c-fw{--el:#e0612b}.c-who{--el:#3f9a4a}.c-list{--el:#1f9a96}.c-detail{--el:#5b4cc4}
 h2{display:flex;align-items:center;gap:9px;font-size:13px;letter-spacing:.05em;text-transform:uppercase;color:var(--soft);margin:0 0 10px}
 h2 b{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--el);color:#fff;font-size:14px;letter-spacing:0}
 button,.btn{position:relative;overflow:hidden;font:inherit;font-weight:600;border:1px solid var(--line);background:var(--raised);color:var(--ink);border-radius:9px;padding:6px 12px;cursor:pointer;transition:box-shadow .15s,border-color .15s,transform .1s;text-decoration:none;display:inline-block}
@@ -179,6 +179,15 @@ h2 .pctl{margin-left:6px}h2 .pctl .vol{width:56px}
   <div class="row">Your name in call transcripts <input list="peopleList" data-s="owner_name" placeholder="person with most samples"></div>
  </div>
 </div></section>
+<section class="card c-night lit" data-k="night"><h2 class="hd"><b>☾</b>Night transcription<span class="corner" id="ntMeta"></span><i class="chev">▾</i></h2><div class="body">
+ <div id="ntNow" class="statusline small"></div>
+ <div class="opts">
+  <label class="chk"><input type="checkbox" data-n="night_auto"> Transcribe every new recording at night (calls first)</label>
+  <div class="row">From <select data-n="night_start"></select> to <select data-n="night_end"></select></div>
+  <div class="row">Engine <select data-n="night_engine"><option value="cloud">Gemini (fast), offline if it fails</option><option value="offline">Offline only (slow, stays on the laptop)</option></select></div>
+  <label class="chk"><input type="checkbox" data-n="night_keep_awake"> Keep the laptop awake for it when on the charger</label>
+  <label class="chk"><input type="checkbox" data-n="call_transcribe_now"> Transcribe calls straight after they end</label>
+ </div></div></section>
 <section class="card c-who lit" data-k="who"><h2 class="hd"><b>?</b>Who is this?<span class="corner"><span id="whoN"></span></span><span class="pctl"><button class="mini" onclick="stopP()" title="Stop">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"></span><i class="chev">▾</i></h2><div class="body"><datalist id="peopleList"></datalist><div id="unknown" class="mute">No unnamed voices.</div><div id="people" class="small" style="text-align:left;margin-top:8px"></div></div></section>
 
 </div><div class="col">
@@ -189,7 +198,7 @@ h2 .pctl{margin-left:6px}h2 .pctl .vol{width:56px}
  <div class="ltools">
   <div class="tl"><button class="mini" onclick="dayStep(1)" title="Earlier day">◀</button><select id="daySel" onchange="pickDay(this.value)" title="Day (each day is a folder under recordings)"></select><button class="mini" onclick="dayStep(-1)" title="Later day">▶</button></div>
   <div class="tl"><button class="mini" onclick="stopP()" title="Stop playing">⏹</button><input type="range" class="vol" min="0" max="1" step="0.05" title="Volume" oninput="setVol(this.value)"><label class="chk tiny" title="Hide recordings with no speech"><input type="checkbox" id="hideEmpty" onchange="localStorage.hideEmpty=this.checked?1:'';list()"> Hide silent</label></div>
-  <div class="tl"><button class="mini" id="dmBtn" onclick="dayMaster(curDay)" title="Merge all of this day's speech into one file">🎧 Day master</button><span id="mergeBar" style="display:none"><button class="mini p" onclick="mergeSel()">⧉ Merge <span id="selN">0</span></button><select id="mergeFmt" class="mini"><option value="m4a">M4A</option><option value="mp3">MP3</option></select></span><button class="mini danger push" onclick="delSilent()" title="Move this day's recordings that have no speech to the Windows Recycle Bin">🗑 Remove silent</button></div>
+  <div class="tl"><button class="mini" id="dmBtn" onclick="dayMaster(curDay)" title="Merge all of this day's speech into one file">🎧 Day master</button><label class="chk tiny" title="Select every recording shown"><input type="checkbox" id="selAll" onchange="selectAll(this.checked)"> All</label><a class="mini btn" id="dtBtn" style="display:none" title="The day's transcript, all recordings in order">📄 Transcript</a><span id="mergeBar" style="display:none"><button class="mini" onclick="schedSel()" title="Transcribe the selected recordings in tonight's window">🌙 Tonight</button><button class="mini p" onclick="mergeSel()">⧉ Merge <span id="selN">0</span></button><select id="mergeFmt" class="mini"><option value="m4a">M4A</option><option value="mp3">MP3</option></select></span><button class="mini danger push" onclick="delSilent()" title="Move this day's recordings that have no speech to the Windows Recycle Bin">🗑 Remove silent</button></div>
  </div>
  <div id="list" class="mute">None yet.</div></div></section>
 </div></main>
@@ -223,6 +232,13 @@ function showOv(mode,msg,sub,pct){ovMode=mode;$('#ov').classList.add('show');$('
 function closeOv(){ovMode=null;$('#ov').classList.remove('show')}
 window.addEventListener('beforeunload',e=>{if(ovMode==='fw'){e.preventDefault();e.returnValue=''}});
 let callInit=false;
+let ntInit=false,ntLast=0;
+async function nightRender(){const s=st.settings;if(!ntInit){ntInit=true;const hrs=[...Array(24).keys()].map(h=>`<option value="${h}">${String(h).padStart(2,'0')}:00</option>`).join('');
+  document.querySelectorAll('[data-n]').forEach(el=>{const k=el.dataset.n;if(el.tagName==='SELECT'&&k!=='night_engine')el.innerHTML=hrs;if(el.type==='checkbox')el.checked=s[k]!==false&&!(k==='call_transcribe_now'&&!s[k]);else el.value=s[k]??'';
+   el.onchange=()=>post('/api/settings',{[k]:el.type==='checkbox'?el.checked:(k==='night_engine'?el.value:+el.value)}).then(()=>{ntLast=0})})}
+ if(Date.now()-ntLast<10000)return;ntLast=Date.now();const n=await j('/api/night');
+ const t=n.running?('Working: '+n.running):n.in_window?(n.waiting?`Night window: ${n.waiting} waiting`:'Night window: nothing waiting'):(`${n.waiting} waiting · starts ${String(n.start).padStart(2,'0')}:00`+(n.auto?'':' (only scheduled ones)'));
+ if($('#ntNow').textContent!==t){$('#ntNow').textContent=t;$('#ntNow').title=t}$('#ntMeta').textContent=n.in_window?'on now':(n.engine==='cloud'?'Gemini':'offline')}
 function callRender(){const c=st.calls,s=st.settings;if(!c)return;
  if(!callInit){callInit=true;document.querySelectorAll('#callOpts [data-s]').forEach(el=>{const k=el.dataset.s;if(el.type==='checkbox')el.checked=s[k]!==false;else el.value=s[k]??'';
   el.onchange=()=>post('/api/settings',{[k]:el.type==='checkbox'?el.checked:el.type==='number'?+el.value:el.value.trim()})});
@@ -237,6 +253,7 @@ function callApp(k,on){const a={...(st.settings.call_apps||{})};a[k]=on;post('/a
 function callOpts(){const o=$('#callOpts');o.style.display=o.style.display==='none'?'':'none'}
 async function status(){try{st=await j('/api/status');}catch(e){return}
  try{callRender()}catch(e){console.error(e)}
+ nightRender().catch(e=>console.error(e));
  $('#rel').textContent=st.release||'';
  const d=st.device,c=d.recording?'#dc2626':d.syncing?'#d97706':d.connection==='connected'?'#2563eb':'#888';
  $('#pill').style.setProperty('--st',c);$('#pill span').textContent=(d.recording?'Recording':d.syncing?'Syncing':d.connection)+(d.battery!=null?' · battery '+d.battery+'%':'');
@@ -316,7 +333,10 @@ async function fwUpdate(){const k=st.firmware.check;if(!confirm(`Update pendant 
 let curDay=null;const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
 let dayList=[];
 async function loadDays(){dayList=await j('/api/days');const sel=$('#daySel');
- sel.innerHTML=dayList.map(d=>`<option value="${d.day}">${esc(dayName(d.day))}${d.day===today()?' (today)':''} · ${d.n}</option>`).join('')+'<option value="all">All days</option>';sel.value=curDay}
+ sel.innerHTML=dayList.map(d=>`<option value="${d.day}">${esc(dayName(d.day))}${d.day===today()?' (today)':''} · ${d.n}</option>`).join('')+'<option value="all">All days</option>';sel.value=curDay;const dd=dayList.find(x=>x.day===curDay);$('#dtBtn').style.display=dd&&dd.transcript?'':'none';if(dd)$('#dtBtn').href='/api/day-transcript/'+curDay}
+function selectAll(on){document.querySelectorAll('#list .rec:not(.merged) .sel').forEach(c=>{const id=(c.getAttribute('onclick').match(/pick\('([^']+)'/)||[])[1];if(id){c.checked=on;pick(id,on)}})}
+async function schedSel(){const ids=[...sel].filter(x=>!x.startsWith('m-'));if(!ids.length)return;const r=await post('/api/recordings/schedule',{ids});
+ showOv('result',`${r.scheduled} recording(s) will be transcribed tonight (from ${r.at.slice(11,16)}). Calls go first.`);sel.clear();pick('',false);$('#selAll').checked=false;list()}
 function pickDay(d){curDay=d;sel.clear();pick('',false);list()}
 function dayStep(k){const ds=dayList.map(d=>d.day),i=ds.indexOf(curDay);if(curDay==='all')return;const n=i+k;if(n>=0&&n<ds.length)pickDay(ds[n])}
 async function list(){if(!curDay)curDay=today();await loadDays();let r=await j('/api/recordings?day='+curDay),M=await j('/api/merged');if(localStorage.hideEmpty===undefined)localStorage.hideEmpty=1;$('#hideEmpty').checked=!!localStorage.hideEmpty;
@@ -367,7 +387,7 @@ async function openRec(id){cur=id;const r=await j('/api/recordings/'+id),R=r.rec
  let h=`<h2 class="hd"><b>♪</b>${esc(R.started.replace('T',' '))} · ${esc(R.source)}<span class="corner">${esc(R.status)}${R.note?'<br>'+esc(R.note):''}</span><i class="chev">▾</i></h2><div class="body">`;
  if(r.files.includes('review-full.mp3'))h+=`<div class="alab">Full recording</div><audio id="full" controls preload="none" src="/files/${id}/review-full.mp3"></audio>`;
  if(r.files.includes('review-trimmed.mp3'))h+=`<div class="alab">Silence removed</div><audio id="trim" controls preload="none" src="/files/${id}/review-trimmed.mp3"></audio>`;
- h+=`<div class="row"><button onclick="proc('now')">Transcribe now</button><button onclick="proc('overnight')">Transcribe overnight</button><button onclick="proc('cloud')">Re-check with cloud</button><button onclick="post('/api/recordings/'+cur+'/voices').then(()=>openRec(cur))" title="Recognise the speakers again (no re-transcription)">🔄 Re-check voices</button>
+ h+=`<div class="row"><button class="p" onclick="proc('now')" title="Starts at once, ahead of everything else">Transcribe now</button><button onclick="proc('tonight')" title="Transcribed in tonight's window">🌙 Tonight</button><button onclick="proc('cloud')">Re-check with cloud</button><button onclick="post('/api/recordings/'+cur+'/voices').then(()=>openRec(cur))" title="Recognise the speakers again (no re-transcription)">🔄 Re-check voices</button>
  <span class="sep"></span><select id="view" onchange="localStorage.view=view=this.value;openRec(cur)"><option value="native">Own script</option><option value="roman">English letters</option><option value="both">Both</option></select>
  <input id="tgt" value="English" size="8"><button onclick="tr()">Translate</button></div>
  <div class="row"><a class="btn" href="/api/recordings/${id}/mp3/full">⬇ MP3 (clean)</a><a class="btn" href="/api/recordings/${id}/mp3/raw">⬇ MP3 (raw)</a>${r.files.includes('review-trimmed.mp3')?`<a class="btn" href="/api/recordings/${id}/mp3/trimmed">⬇ MP3 (silence removed)</a>`:''}<a class="btn" href="/files/${id}/original.ogg" download>⬇ Original (Opus)</a><button onclick="post('/api/recordings/${id}/open-folder')">📂 Open folder</button><button class="danger" onclick="delRec('${id}')">🗑 Delete</button>

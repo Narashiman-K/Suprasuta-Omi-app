@@ -52,6 +52,12 @@ DEFAULTS = {
     "port": 8765,
     "day_master_auto": True,              # one file per day with all the speech of that day
     "day_master_format": "m4a",           # m4a (smaller, chapters) or mp3
+    "night_start": 22,                    # transcription runs by itself only in this window (hours, local time)
+    "night_end": 6,
+    "night_auto": True,                   # at night, transcribe every new recording with speech (calls first)
+    "night_engine": "cloud",              # cloud: Gemini (fast, free keys) with the offline engine as fallback; offline
+    "night_keep_awake": True,             # keep Windows awake while night work runs on mains power
+    "call_transcribe_now": False,         # calls straight after they end, instead of waiting for the night
     "calls_enabled": True,                # watch for calls (Windows)
     "calls_auto": True,                   # start recording by itself when a call starts
     "call_apps": {},                      # per app on/off; missing means on

@@ -40,8 +40,15 @@ class Worker(threading.Thread):
                   ("IN" if self.kinds else "NOT IN") + " (%s)" % ",".join("'%s'" % k for k in (self.kinds or self.exclude)))
         idle_since = time.time()
         while not self.stop:
+            from . import night
+            s = self.sref()
+            day = not night.in_window(s)
             jobs = [j for j in self.db.due_jobs()
-                    if (self.kinds is None or j["kind"] in self.kinds) and j["kind"] not in self.exclude]
+                    if (self.kinds is None or j["kind"] in self.kinds) and j["kind"] not in self.exclude
+                    # during the day, transcription runs only when asked for now
+                    and not (day and j["kind"] in night.HEAVY and not (j["priority"] or 0))]
+            if self.kinds is None:
+                night.stay_awake(bool(jobs) and not day, s)
             if not jobs:
                 if self.pool is not None and time.time() - idle_since > 600:
                     self.pool.shutdown()  # idle for 10 minutes: free the memory the speech models use
@@ -100,9 +107,14 @@ class Worker(threading.Thread):
         fut = self.pool.submit(_child, j, rec, self.sref(), self.keys, self.q)
         last_check = time.time()
         while not fut.done():
-            # the slow lane only: a background job steps aside when "Transcribe now" is pressed
+            # the slow lane only: a background job steps aside when "Transcribe now" is pressed, and night
+            # transcription pauses when the night window ends (it carries on the next night)
             if self.kinds is None and not (j["priority"] or 0) and time.time() - last_check > 2:
                 last_check = time.time()
+                from . import night
+                if j["kind"] in night.HEAVY and not night.in_window(self.sref()):
+                    self._drop_pool()
+                    raise Preempted()
                 if self.db.q("SELECT 1 FROM jobs WHERE status='queued' AND COALESCE(priority,0)>0 AND run_after<=? "
                              "AND kind <> 'prepare' LIMIT 1", (datetime.now().isoformat(),)):
                     self._drop_pool()
@@ -162,15 +174,23 @@ def execute(db, j, rec, s, keys, progress):
         if info["speech_s"] < 0.5:  # nothing said: keep the audio, skip transcription
             db.set_status(rid, "no speech")
             return
-        when = datetime.now() if s.get("default_processing") == "now" else next_overnight(s.get("overnight_hour", 1))
-        db.enqueue(rid, "transcribe", when)
-        db.set_status(rid, "queued for transcription")
+        # transcription waits for the night (or "Transcribe now"); calls can go straight away if chosen
+        if rec["source"].startswith("call-") and s.get("call_transcribe_now", False):
+            db.enqueue(rid, "transcribe", datetime.now(), priority=1)
+            db.set_status(rid, "queued (next)")
+        else:
+            db.set_status(rid, "ready, transcribes tonight" if s.get("night_auto", True) else "ready")
     elif j["kind"] in ("transcribe", "cloud"):
         db.set_status(rid, "transcribing")
         r = speech.process(db, rid, d, s, keys, lambda m: progress(f"{rid}: {m}"),
                            force_cloud=j["kind"] == "cloud")
         progress("__cloud__" + r.get("note", ""))
         db.set_status(rid, "transcribed", r.get("note") or None)
+        try:
+            from . import night
+            night.write_day_transcript(db, rec["started"][:10])
+        except Exception:
+            log.exception("day transcript not written")
     elif j["kind"] == "voices":
         progress(f"{rid}: recognising voices")
         speech.reidentify(db, rid, d, s)

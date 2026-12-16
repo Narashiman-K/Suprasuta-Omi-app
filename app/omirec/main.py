@@ -143,6 +143,10 @@ class When(BaseModel):
     when: str = "now"
 
 
+class Ids(BaseModel):
+    ids: list[str]
+
+
 class Name(BaseModel):
     label: str
     name: str
@@ -316,6 +320,9 @@ def build_api(app: App) -> FastAPI:
         today = datetime.now().date().isoformat()
         if not rows or rows[0]["day"] != today:
             rows.insert(0, {"day": today, "n": 0, "speech_s": 0, "silent": 0})
+        from . import night
+        for r in rows:
+            r["transcript"] = night.transcript_path(r["day"]).exists()
         return rows
 
     @api.get("/api/recordings/{rid}")
@@ -346,14 +353,36 @@ def build_api(app: App) -> FastAPI:
 
     @api.post("/api/recordings/{rid}/process")
     def process(rid: str, w: When):
-        from .jobs import next_overnight
-        when = datetime.now() if w.when == "now" else next_overnight(app.settings.get("overnight_hour", 1))
+        from . import night
+        if w.when in ("overnight", "tonight"):  # scheduled for the night window
+            night.schedule(app.db, [rid], app.settings, app.keys)
+            return {"ok": True, "run_after": night.window_start(app.settings).isoformat()}
         kind = "cloud" if w.when == "cloud" else "transcribe"
-        if w.when == "cloud":
-            when = datetime.now()
-        app.db.enqueue(rid, kind, when, priority=0 if w.when == "overnight" else 1)
-        app.db.set_status(rid, "queued" + (" overnight" if w.when == "overnight" else " (next)"))
-        return {"ok": True, "run_after": when.isoformat()}
+        app.db.enqueue(rid, kind, datetime.now(), priority=1)  # "Transcribe now": ahead of everything, any time
+        app.db.set_status(rid, "queued (next)")
+        return {"ok": True, "run_after": datetime.now().isoformat()}
+
+    @api.post("/api/recordings/schedule")
+    def schedule(x: Ids):
+        from . import night
+        n = night.schedule(app.db, x.ids, app.settings, app.keys)
+        return {"scheduled": n, "at": night.window_start(app.settings).isoformat(timespec="minutes")}
+
+    @api.get("/api/night")
+    def night_status():
+        from . import night
+        s = app.settings
+        return {"in_window": night.in_window(s), "start": s.get("night_start", 22), "end": s.get("night_end", 6),
+                "auto": s.get("night_auto", True), "engine": night.kind_for(s, app.keys), "waiting": night.waiting(app.db),
+                "next": night.window_start(s).isoformat(timespec="minutes"), "running": app.worker.status}
+
+    @api.get("/api/day-transcript/{day}")
+    def day_transcript(day: str):
+        from . import night
+        p = night.transcript_path(day[:10])
+        if not p.exists():
+            raise HTTPException(404)
+        return FileResponse(p, media_type="text/markdown", filename=p.name)
 
     @api.get("/api/recordings/{rid}/mp3/{kind}")
     def mp3(rid: str, kind: str):
@@ -653,6 +682,17 @@ def make_day_master(app, day: str, fmt: str):
     return _save_merged(app, recs, merge.day_master_path(datetime.fromisoformat(day), fmt), fmt, "master")
 
 
+async def night_loop(app):
+    """In the night window: queue every new recording with speech (calls first). Checked every 5 minutes."""
+    from . import night
+    while True:
+        try:
+            await asyncio.to_thread(night.auto_queue, app.db, app.settings, app.keys)
+        except Exception:
+            log.exception("night queue")
+        await asyncio.sleep(300)
+
+
 async def day_master_loop(app):
     """After the overnight hour, (re)make yesterday's and older masters that are missing or out of date."""
     from . import merge
@@ -696,7 +736,7 @@ async def amain(no_browser=False):
     server = uvicorn.Server(uvicorn.Config(build_api(app), host="127.0.0.1", port=app.settings["port"], log_level="warning"))
     if not no_browser:
         app.loop.call_later(1.5, webbrowser.open, f"http://127.0.0.1:{app.settings['port']}")
-    await asyncio.gather(server.serve(), app.device.run(), day_master_loop(app), app.calls.run())
+    await asyncio.gather(server.serve(), app.device.run(), day_master_loop(app), app.calls.run(), night_loop(app))
 
 
 def main():
