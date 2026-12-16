@@ -4,6 +4,9 @@
 // Each track is a file of blocks [int64 QPC time in 100 ns][int32 frame count][int16 mono samples], flushed to
 // disk every second, so a crash loses at most a second. The app aligns the two tracks by the time stamps.
 // Usage: CallCapture --mic <file> --app <file> (--pid <id> | --system) [--rest <file>] [--parent <pid>]
+//        --mics <prefix>: every active microphone, one track each (<prefix>0.cap, 1, ...), including ones that
+//        appear during the call (a headset); --outs <prefix>: the same for every active sound output, recorded
+//        from the output itself (catches a Bluetooth headset's call output that per-app capture misses)
 //        --rest: a backup track of all sound except this helper, taken before the volume control (so it works
 //        with the speakers muted); used when the call app's own track turns out silent
 //        CallCapture --watch [--parent <pid>]   prints, every second, which processes have an active
@@ -27,7 +30,7 @@ static class P
     [MTAThread]
     static int Main(string[] a)
     {
-        string mic = null, app = null, rest = null; int pid = 0, parent = 0; bool sys = false, watch = false;
+        string mic = null, app = null, rest = null, mics = null, outs = null; int pid = 0, parent = 0; bool sys = false, watch = false;
         for (int i = 0; i < a.Length; i++)
         {
             if (a[i] == "--mic") mic = a[++i];
@@ -37,6 +40,8 @@ static class P
             else if (a[i] == "--system") sys = true;
             else if (a[i] == "--watch") watch = true;
             else if (a[i] == "--rest") rest = a[++i];
+            else if (a[i] == "--mics") mics = a[++i];
+            else if (a[i] == "--outs") outs = a[++i];
         }
         if (watch) return Watch(parent);
         try
@@ -45,16 +50,22 @@ static class P
             Track t = app == null ? null : (sys || pid == 0 ? Track.SystemLoopback(app) : Track.ProcessLoopback(app, pid, false));
             Track r = null;
             if (rest != null) { try { r = Track.ProcessLoopback(rest, Process.GetCurrentProcess().Id, true); } catch (Exception e) { Say("{\"ev\":\"warn\",\"msg\":\"backup track: " + e.Message.Replace("\"", "'") + "\"}"); } }
+            var micSet = mics == null ? null : new Endpoints(1, mics);
+            var outSet = outs == null ? null : new Endpoints(0, outs);
+            if (micSet != null) micSet.Scan(); if (outSet != null) outSet.Scan();
             Say("{\"ev\":\"started\",\"app_mode\":\"" + (t == null ? "none" : t.Mode) + "\"}");
             var th = new Thread(() => { try { while (!stop) { var l = Console.ReadLine(); if (l == null || l.Trim() == "stop") break; } } catch { } stop = true; });
             th.IsBackground = true; th.Start();
-            var sw = Stopwatch.StartNew();
+            var sw = Stopwatch.StartNew(); int scanTick = 0;
             while (!stop)
             {
                 bool any = false;
                 if (m != null) any |= m.Pump(ref micLvl);
                 if (t != null) any |= t.Pump(ref appLvl);
                 double restLvl = 0; if (r != null) any |= r.Pump(ref restLvl);
+                if (micSet != null) any |= micSet.Pump(ref micLvl);
+                if (outSet != null) any |= outSet.Pump(ref appLvl);
+                if (restLvl > appLvl) appLvl = restLvl;
                 if (!any) Thread.Sleep(10);
                 if (sw.ElapsedMilliseconds >= 1000)
                 {
@@ -62,6 +73,8 @@ static class P
                     if (m != null) m.Flush();
                     if (t != null) t.Flush();
                     if (r != null) r.Flush();
+                    if (micSet != null) { micSet.Flush(); if (++scanTick % 3 == 0) micSet.Scan(); }
+                    if (outSet != null) { outSet.Flush(); if (scanTick % 3 == 0) outSet.Scan(); }
                     Say(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{{\"ev\":\"level\",\"mic\":{0:0.0000},\"app\":{1:0.0000}}}", micLvl, appLvl));
                     micLvl = appLvl = 0;
                     if (parent != 0) { try { if (Process.GetProcessById(parent).HasExited) stop = true; } catch { stop = true; } }
@@ -70,6 +83,7 @@ static class P
             if (m != null) m.Close();
             if (t != null) t.Close();
             if (r != null) r.Close();
+            if (micSet != null) micSet.Close(); if (outSet != null) outSet.Close();
             Say("{\"ev\":\"stopped\"}");
             return 0;
         }
@@ -127,6 +141,7 @@ static class P
         return 0;
     }
 
+    public static void Note(string s) { Say(s); }
     static void Say(string s) { lock (lk) { Console.Out.WriteLine(s); Console.Out.Flush(); } }
 }
 
@@ -159,6 +174,16 @@ class Track
         ch = Marshal.ReadInt16(f, 2); rate = Marshal.ReadInt32(f, 4); bits = Marshal.ReadInt16(f, 14);
         isFloat = tag == 3;
         if (tag == unchecked((short)0xFFFE)) isFloat = Marshal.ReadInt16(f, 24) == 3; // SubFormat starts at offset 24
+    }
+
+    public bool Dead;
+
+    public static Track FromDevice(string path, IMMDevice d, bool loopback)
+    {
+        object o; Guid g = typeof(IAudioClient).GUID;
+        Marshal.ThrowExceptionForHR(d.Activate(ref g, 23, IntPtr.Zero, out o));
+        var c = (IAudioClient)o; IntPtr fmt; Marshal.ThrowExceptionForHR(c.GetMixFormat(out fmt));
+        return Open(path, c, fmt, loopback ? 0x00020000u : 0u, loopback ? "output" : "mic");
     }
 
     public static Track Mic(string path)
@@ -211,8 +236,11 @@ class Track
     {
         bool any = false;
         uint n;
-        while (cap.GetNextPacketSize(out n) == 0 && n > 0)
+        while (true)
         {
+            int nhr = cap.GetNextPacketSize(out n);
+            if (nhr != 0) { Dead = true; break; }   // the device went away (e.g. headphones disconnected)
+            if (n == 0) break;
             IntPtr data; uint frames, flags; ulong dev, qpc;
             if (cap.GetBuffer(out data, out frames, out flags, out dev, out qpc) != 0) break;
             var mono = new short[frames];
@@ -251,8 +279,51 @@ class Track
         return any;
     }
 
-    public void Flush() { w.Flush(); fs.Flush(true); }
-    public void Close() { try { client.Stop(); } catch { } Flush(); w.Close(); }
+    public void Flush() { try { w.Flush(); fs.Flush(true); } catch { } }
+    public void Close() { try { client.Stop(); } catch { } Flush(); try { w.Close(); } catch { } }
+}
+
+// Every active endpoint of one kind (1 = microphones, 0 = outputs), one track each. Scan() adds endpoints that
+// appear later (a headset switching to its call profile) and reopens one that came back after going away.
+class Endpoints
+{
+    readonly int flow; readonly string prefix; int next;
+    readonly System.Collections.Generic.Dictionary<string, Track> open = new System.Collections.Generic.Dictionary<string, Track>();
+    public Endpoints(int flow, string prefix) { this.flow = flow; this.prefix = prefix; }
+    public void Scan()
+    {
+        try
+        {
+            var en = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            IntPtr colp; if (en.EnumAudioEndpoints(flow, 1, out colp) != 0) return;
+            var col = (IMMDeviceCollection)Marshal.GetObjectForIUnknown(colp); Marshal.Release(colp);
+            uint n; col.GetCount(out n);
+            for (uint i = 0; i < n; i++)
+            {
+                IMMDevice d; if (col.Item(i, out d) != 0) continue;
+                string id; if (d.GetId(out id) != 0 || id == null) continue;
+                Track t;
+                if (open.TryGetValue(id, out t) && !t.Dead) continue;
+                if (t != null) { t.Close(); open.Remove(id); }
+                try
+                {
+                    int k = next++;
+                    open[id] = Track.FromDevice(prefix + k + ".cap", d, flow == 0);
+                    P.Note("{\"ev\":\"" + (flow == 0 ? "out" : "mic") + "\",\"k\":" + k + ",\"id\":\"" + id.Replace("\\", "/").Replace("\"", "'") + "\"}");
+                }
+                catch (Exception e) { P.Note("{\"ev\":\"warn\",\"msg\":\"endpoint " + e.Message.Replace("\"", "'") + "\"}"); }
+            }
+        }
+        catch { }
+    }
+    public bool Pump(ref double lvl)
+    {
+        bool any = false;
+        foreach (var t in open.Values) if (!t.Dead) { double l = 0; try { any |= t.Pump(ref l); } catch { t.Dead = true; } if (l > lvl) lvl = l; }
+        return any;
+    }
+    public void Flush() { foreach (var t in open.Values) t.Flush(); }
+    public void Close() { foreach (var t in open.Values) { try { t.Close(); } catch { } } }
 }
 
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
@@ -307,6 +378,8 @@ interface IAudioSessionControl2
 interface IMMDevice
 {
     [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    [PreserveSig] int OpenPropertyStore(int access, out IntPtr store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
 }
 
 [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

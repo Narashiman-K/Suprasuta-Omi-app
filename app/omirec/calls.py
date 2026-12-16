@@ -29,7 +29,7 @@ import threading
 import time
 import winreg
 from ctypes import wintypes
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +40,8 @@ from .archive import new_recording_dir, read_meta, verify_playable, write_meta
 log = logging.getLogger("omirec.calls")
 
 HELPER = config.RUNTIME / "bin" / "CallCapture.exe"
-SR = 48000
+SR = 48000              # what the helper records
+FS = 16000              # what the finished call is made at: the rate transcription uses, plenty for speech
 FRAME = 0.05            # loudness step stored in channels.npy
 STOP_GRACE = 6.0        # seconds without the microphone before a call counts as ended
 CAM = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
@@ -202,126 +203,269 @@ def still_using(cur: dict, pids: list[int] | None) -> bool:
 
 # ------------------------------------------------------------------ files
 def read_cap(p: Path):
-    """[(QPC time in 100 ns, int16 samples)], sample rate. Tolerates a cut-off last block."""
+    """[(QPC time in 100 ns, int16 samples)], sample rate. Tolerates a cut-off last block. (Small files.)"""
+    blocks, sr = [], SR
+    for t, a, sr in iter_cap(p):
+        blocks.append((t, a))
+    return blocks, sr
+
+
+def iter_cap(p: Path):
+    """Block by block, without reading the whole file: (time, int16 samples, sample rate)."""
     if not p.exists():
-        return [], SR
-    b = p.read_bytes()
-    if b[:8] != b"OMICAP1\n":
-        return [], SR
-    sr = struct.unpack("<i", b[8:12])[0]
-    i, out = 12, []
-    while i + 12 <= len(b):
-        t, n = struct.unpack("<qi", b[i:i + 12])
-        i += 12
-        if n < 0 or i + 2 * n > len(b):
-            break
-        out.append((t, np.frombuffer(b[i:i + 2 * n], dtype="<i2")))
-        i += 2 * n
-    return out, sr
+        return
+    with open(p, "rb") as f:
+        if f.read(8) != b"OMICAP1\n":
+            return
+        sr = struct.unpack("<i", f.read(4))[0]
+        while True:
+            h = f.read(12)
+            if len(h) < 12:
+                return
+            t, n = struct.unpack("<qi", h)
+            if n < 0:
+                return
+            b = f.read(2 * n)
+            if len(b) < 2 * n:
+                return
+            yield t, np.frombuffer(b, dtype="<i2"), sr
 
 
-def _track(blocks, sr, t0, n):
+def _bounds(p: Path):
+    """(first time, end time) of a track, reading only the block headers."""
+    first = end = None
+    if not p.exists():
+        return None
+    with open(p, "rb") as f:
+        if f.read(8) != b"OMICAP1\n":
+            return None
+        sr = struct.unpack("<i", f.read(4))[0]
+        size = p.stat().st_size
+        while True:
+            h = f.read(12)
+            if len(h) < 12:
+                break
+            t, n = struct.unpack("<qi", h)
+            if n < 0 or f.tell() + 2 * n > size:
+                break
+            f.seek(2 * n, 1)
+            first = t if first is None else first
+            end = t + int(n * 1e7 / sr)
+    return (first, end) if first is not None else None
+
+
+def _to_fs(a: np.ndarray, sr: int) -> np.ndarray:
+    if sr == FS:
+        return a
+    k = sr // FS
+    if sr == k * FS and len(a) >= k:  # 48 or 96 kHz: average groups of samples (a simple low-pass)
+        m = len(a) // k
+        return a[:m * k].astype(np.int32).reshape(m, k).mean(1).astype(np.int16)
+    idx = np.arange(int(len(a) * FS / sr)) * sr / FS
+    return np.interp(idx, np.arange(len(a)), a).astype(np.int16)
+
+
+def _build(p: Path, t0: int, n: int, tmp: Path) -> np.ndarray:
+    """One track at 16 kHz, placed by its time stamps, on disk (np.memmap), so long calls need little memory."""
+    x = np.memmap(tmp, dtype="<i2", mode="w+", shape=(max(1, n),))
+    for t, a, sr in iter_cap(p):
+        a = _to_fs(a, sr)
+        i = int(round((t - t0) * FS / 1e7))
+        if 0 <= i < n:
+            j = min(n, i + len(a))
+            x[i:j] = a[:j - i]
+    x.flush()
+    return x
+
+
+def _track(blocks, sr, t0, n):  # small in-memory version (tests)
     x = np.zeros(n, dtype=np.int16)
     for t, a in blocks:
-        if sr != SR:  # the helper normally delivers 48 kHz; resample anything else simply
-            a = np.interp(np.arange(int(len(a) * SR / sr)) * sr / SR, np.arange(len(a)), a).astype(np.int16)
         i = int(round((t - t0) * SR / 1e7))
         if i < n:
             x[i:i + len(a)] = a[:n - i]
     return x
 
 
-def _energy(x):
-    f = int(SR * FRAME)
+def _energy(x, rate: int = SR):
+    """Loudness every 50 ms, worked out in pieces (fine for very long tracks)."""
+    f = int(rate * FRAME)
     m = len(x) // f
-    return np.sqrt(np.mean((x[:m * f].astype(np.float32) / 32768.0).reshape(m, f) ** 2, axis=1)) if m else np.zeros(0)
+    out = np.zeros(m, dtype=np.float32)
+    step = f * 20000
+    for i in range(0, m * f, step):
+        seg = np.asarray(x[i:min(m * f, i + step)], dtype=np.float32) / 32768.0
+        k = len(seg) // f
+        out[i // f:i // f + k] = np.sqrt((seg[:k * f].reshape(k, f) ** 2).mean(1))
+    return out
 
 
-def _encode(pcm: np.ndarray, ch: int, out: Path, bitrate: str):
-    """Opus (.ogg) at the given bitrate, or lossless FLAC at 16 kHz (.flac, the rate transcription uses)."""
-    tmp = out.with_suffix(".tmp.s16le")
-    pcm.astype("<i2").tofile(tmp)
+def _encode(pcm, ch: int, out: Path, bitrate: str, rate: int = SR):
+    """Opus (.ogg) at the given bitrate, or lossless FLAC at 16 kHz (.flac, the rate transcription uses).
+    pcm: an int16 array, or the path of a raw interleaved 16-bit file."""
+    if isinstance(pcm, Path):
+        tmp, own = pcm, False
+    else:
+        tmp, own = out.with_suffix(".tmp.s16le"), True
+        np.asarray(pcm).astype("<i2").tofile(tmp)
     part = out.with_name(out.stem + ".part" + out.suffix)
     codec = (["-c:a", "flac", "-ar", "16000", "-sample_fmt", "s16", "-compression_level", "8"] if out.suffix == ".flac"
              else ["-c:a", "libopus", "-b:a", bitrate, "-application", "audio"])
     try:
-        subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-f", "s16le", "-ar", str(SR), "-ac", str(ch), "-i", str(tmp),
-                        *codec, str(part)], check=True, timeout=7200, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.run([config.ffmpeg_path(), "-v", "error", "-y", "-f", "s16le", "-ar", str(rate), "-ac", str(ch), "-i", str(tmp),
+                        *codec, str(part)], check=True, timeout=14400, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         part.replace(out)
     finally:
-        tmp.unlink(missing_ok=True)
+        if own:
+            tmp.unlink(missing_ok=True)
 
 
-def _active_s(x: np.ndarray, thr: float = 0.003) -> float:
-    return float((_energy(x) > thr).sum() * FRAME)
+def _active_s(x: np.ndarray, thr: float = 0.003, rate: int = SR) -> float:
+    return float((_energy(x, rate) > thr).sum() * FRAME)
 
 
-def _gain(x: np.ndarray, target: float = 0.06, most: float = 20.0) -> float:
-    """Level correction for one side: brings its speech to a normal level (median speech RMS about -24 dBFS),
-    never more than 20x and never so much that the loudest moment clips. The original file is not changed."""
-    e = _energy(x)
+def _gain_from(e: np.ndarray, peak: float, target: float = 0.1, most: float = 30.0) -> float:
+    """Level correction for one side: speech brought to a clear, strong level (median speech RMS about
+    -20 dBFS), at most 30x. Loud moments are held back by a soft limiter, so a single click no longer keeps
+    the whole call quiet. The original recording is not changed."""
     act = e[e > 0.002]
     if len(act) < 20:
         return 1.0
-    peak = float(np.abs(x).max()) / 32768.0 or 1e-6
-    return round(float(max(1.0, min(target / float(np.median(act)), most, 0.9 / peak))), 2)
+    return round(float(max(1.0, min(target / float(np.median(act)), most, 3.0 / max(peak, 1e-4)))), 2)
+
+
+def _gain(x: np.ndarray, target: float = 0.1, most: float = 30.0) -> float:
+    a = np.abs(np.asarray(x, dtype=np.float32)) / 32768.0
+    return _gain_from(_energy(x), float(np.percentile(a, 99.9)) if len(a) else 0.0, target, most)
+
+
+def _limit(y: np.ndarray) -> np.ndarray:
+    """Soft limiter (float, full scale 1.0): untouched below 0.8, smoothly held under 1.0 above it."""
+    a = np.abs(y)
+    over = a > 0.8
+    y[over] = np.sign(y[over]) * (0.8 + 0.2 * np.tanh((a[over] - 0.8) / 0.2))
+    return y
+
+
+def _pick_far(tracks: dict) -> tuple[str, list[str]]:
+    """Which recording carries the other people. tracks: name -> active seconds. Preference: the call app's
+    own sound, then all sound except this app, then the sound outputs themselves (a Bluetooth headset's call
+    output is only reachable there)."""
+    outs = {k: v for k, v in tracks.items() if k.startswith("out")}
+    best_out = max(outs.values(), default=0.0)
+    a_app, a_rest = tracks.get("app", 0.0), tracks.get("rest", 0.0)
+    if a_app > 2 and a_app >= 0.5 * max(a_rest, best_out):
+        return "call app only", ["app"]
+    if a_rest > 2 and a_rest >= 0.5 * best_out:
+        return "all sound except this app (the call app's own track was silent)", ["rest"]
+    if best_out > 2:
+        return "the sound output itself (headset or speakers)", [k for k, v in outs.items() if v > 2]
+    have = [k for k in ("app", "rest") if k in tracks]
+    return "no sound from the other side was found", have[:1]
 
 
 def finalize(folder: Path, s: dict) -> dict | None:
-    """Lines up the two tracks and writes the files. Returns the finished meta, or None for a call shorter
-    than the minimum (sent to the Recycle Bin). The raw tracks are removed only after the result plays back."""
+    """Lines up the tracks and writes the files. Returns the finished meta, or None for a call shorter than
+    the minimum (sent to the Recycle Bin). The raw tracks are removed only after the result plays back."""
     meta = read_meta(folder)
-    mic, sr1 = read_cap(folder / "mic.cap")
-    app, sr2 = read_cap(folder / "app.cap")
-    rest, sr3 = read_cap(folder / "rest.cap")
-    if not mic and not app and not rest:
+    files = {p.stem: p for p in sorted(folder.glob("*.cap"))}  # mic, mic0.., app, rest, out0..
+    bounds = {k: b for k, p in files.items() if (b := _bounds(p))}
+    if not bounds:
         n = 0
     else:
-        firsts = [b[0][0] for b in (mic, app, rest) if b]
-        t0 = min(firsts)
-        ends = [b[-1][0] + int(len(b[-1][1]) * 1e7 / sr) for b, sr in ((mic, sr1), (app, sr2), (rest, sr3)) if b]
-        n = int(round((max(ends) - t0) * SR / 1e7))
-    dur = n / SR
+        t0 = min(b[0] for b in bounds.values())
+        n = int(round((max(b[1] for b in bounds.values()) - t0) * FS / 1e7))
+    dur = n / FS
     if dur < float(s.get("call_min_s", 15)):
         from send2trash import send2trash
         send2trash(str(folder))
         log.info("call shorter than %.0f s discarded (%.1f s)", float(s.get("call_min_s", 15)), dur)
         return None
-    L, R = _track(mic, sr1, t0, n), _track(app, sr2, t0, n)
-    if rest:  # the call app's own track was (nearly) silent: its sound is played by another process; use the backup
-        X = _track(rest, sr3, t0, n)
-        a_app, a_all = _active_s(R), _active_s(X)
-        if a_all > 2.0 and a_app < 0.5 * a_all:
-            R = X
-            meta["capture"] = "all sound except this app (the call app's own track was silent)"
-            log.info("call %s: app track had %.0f s of sound, backup %.0f s; using the backup", meta["id"], a_app, a_all)
-    gL, gR = _gain(L), _gain(R)
-    flac = s.get("call_format", "flac") != "opus"
-    orig = folder / ("original.flac" if flac else "original.ogg")
-    _encode(np.stack([L, R], 1).reshape(-1), 2, orig, s.get("call_bitrate", "56k"))
-    eL, eR = _energy(L) * gL, _energy(R) * gR  # loudness after level correction
-    np.save(folder / "channels.npy", np.stack([eL, eR]).astype(np.float16))
-    if not flac:  # with Opus, keep the one clear track for transcription; with FLAC it is made when needed
-        from .audio import side_mix
-        mix = side_mix(L, R, SR, eL, eR, FRAME, gL, gR)
-        _encode(np.clip(mix, -32768, 32767).astype(np.int16), 1, folder / "mix.ogg", "48k")
-    ok, note = verify_playable(orig, dur)
+    tmpd = folder / "_work"
+    tmpd.mkdir(exist_ok=True)
+    try:
+        X = {k: _build(files[k], t0, n, tmpd / f"{k}.s16") for k in bounds}
+        E = {k: _energy(x, FS) for k, x in X.items()}
+        act = {k: float((e > 0.003).sum() * FRAME) for k, e in E.items()}
+        mics = [k for k in X if k.startswith("mic")]
+        # your side: the microphone that carries the most speech energy
+        mic = max(mics, key=lambda k: float(E[k][E[k] > 0.003].sum()), default=None)
+        capture, far = _pick_far({k: v for k, v in act.items() if not k.startswith("mic")})
+        L = X[mic] if mic else np.zeros(n, dtype=np.int16)
+        if len(far) == 1:
+            R = X[far[0]]
+        elif far:  # several outputs carried sound: add them
+            R = np.memmap(tmpd / "far.s16", dtype="<i2", mode="w+", shape=(n,))
+            for i in range(0, n, FS * 600):
+                acc = sum(np.asarray(X[k][i:i + FS * 600], dtype=np.int32) for k in far)
+                R[i:i + FS * 600] = np.clip(acc, -32768, 32767)
+        else:
+            R = np.zeros(n, dtype=np.int16)
+        pk = lambda x: float(np.percentile(np.abs(np.asarray(x[::7], dtype=np.float32)), 99.9)) / 32768.0 if n else 0.0
+        eL = E[mic] if mic else np.zeros(n // int(FS * FRAME), np.float32)
+        eR = E[far[0]] if len(far) == 1 else _energy(R, FS)
+        gL, gR = _gain_from(eL, pk(L)), _gain_from(eR, pk(R))
+        # both sides, level-corrected, into one stereo file (left you, right the call)
+        flac = s.get("call_format", "flac") != "opus"
+        orig = folder / ("original.flac" if flac else "original.ogg")
+        raw = tmpd / "stereo.s16"
+        with open(raw, "wb") as fh:
+            for i in range(0, n, FS * 600):
+                l = _limit(np.asarray(L[i:i + FS * 600], dtype=np.float32) / 32768.0 * gL)
+                r = _limit(np.asarray(R[i:i + FS * 600], dtype=np.float32) / 32768.0 * gR)
+                fh.write((np.stack([l, r], 1).reshape(-1) * 32767).astype("<i2").tobytes())
+        _encode(raw, 2, orig, s.get("call_bitrate", "56k"), FS)
+        eLg, eRg = eL * gL, eR * gR
+        np.save(folder / "channels.npy", np.stack([eLg, eRg]).astype(np.float16))
+        if not flac:  # with Opus, keep the one clear track for transcription; with FLAC it is made when needed
+            from .audio import side_mix
+            st = np.fromfile(raw, dtype="<i2").reshape(-1, 2)
+            mix = side_mix(st[:, 0], st[:, 1], FS, eLg, eRg, FRAME)
+            _encode(np.clip(mix, -32768, 32767).astype(np.int16), 1, folder / "mix.ogg", "48k", FS)
+            del st, mix
+        ok, note = verify_playable(orig, dur)
+        del X, L, R
+    finally:
+        import shutil
+        shutil.rmtree(tmpd, ignore_errors=True)
     if ok:
-        for f in ("mic.cap", "app.cap", "rest.cap"):
-            (folder / f).unlink(missing_ok=True)
-    meta.update(duration_s=round(dur, 2), ended=datetime.fromisoformat(meta["started"]).timestamp() + dur,
-                verified=ok, verify_note=None if ok else note, status="saved", format=orig.suffix[1:], gain_you=gL, gain_others=gR,
-                you_s=round(float((eL > 0.01).sum() * FRAME), 1), others_s=round(float((eR > 0.01).sum() * FRAME), 1))
-    meta["ended"] = datetime.fromtimestamp(meta["ended"]).isoformat(timespec="seconds")
+        for p in files.values():
+            p.unlink(missing_ok=True)
+    meta.update(duration_s=round(dur, 2), verified=ok, verify_note=None if ok else note, status="saved",
+                format=orig.suffix[1:], capture=capture, mic_track=mic, far_tracks=far,
+                gain_you=gL, gain_others=gR, levels_note="originals are level-corrected (soft-limited)",
+                you_s=round(float((eLg > 0.01).sum() * FRAME), 1), others_s=round(float((eRg > 0.01).sum() * FRAME), 1),
+                ended=(datetime.fromisoformat(meta["started"]) + timedelta(seconds=dur)).isoformat(timespec="seconds"))
     write_meta(folder, meta)
+    log.info("call %s finished: %.0f s, %s, gains you %.1fx others %.1fx", meta["id"], dur, capture, gL, gR)
     return meta
+
+
+def trim(folder: Path, keep_s: float):
+    """For a recording that ran on after the call: keep only the first keep_s seconds of every track. The
+    untrimmed tracks are moved to an _untrimmed folder (nothing is deleted)."""
+    files = sorted(folder.glob("*.cap"))
+    t0 = min(b[0] for p in files if (b := _bounds(p)))
+    keep = folder / "_untrimmed"
+    keep.mkdir(exist_ok=True)
+    for p in files:
+        dst = keep / p.name
+        p.replace(dst)
+        with open(dst, "rb") as f:
+            head = f.read(12)
+        with open(p, "wb") as out:
+            out.write(head)
+            for t, a, sr in iter_cap(dst):
+                if t - t0 > keep_s * 1e7:
+                    break
+                out.write(struct.pack("<qi", t, len(a)) + a.astype("<i2").tobytes())
 
 
 def unfinished() -> list[Path]:
     """Call folders left by a crash or power cut: tracks on disk but no finished file."""
     return [d for d in config.RECORDINGS.glob("*/*") if d.is_dir() and " call-" in d.name
             and (d / "meta.json").exists() and not (d / "original.ogg").exists() and not (d / "original.flac").exists()
-            and any((d / f).exists() for f in ("mic.cap", "app.cap", "rest.cap"))]
+            and any(d.glob("*.cap"))]
 
 
 # ------------------------------------------------------------------ recorder
@@ -335,6 +479,7 @@ class CallRecorder:
         self.error = ""
         self.busy = False
         self.suppress = None  # a call the owner stopped by hand: do not restart it until that call ends
+        self._starting = False
         self.mic_pids: list[int] | None = None  # processes using a microphone right now (watcher)
         self.render_pids: list[int] = []        # processes playing sound right now (for diagnosis)
         self._watch = None
@@ -401,11 +546,19 @@ class CallRecorder:
                         if p not in seen:
                             ch = _chain(p)
                             seen[p] = "" if not ch or ch[0][1] == "callcapture.exe" else " < ".join(n for _, n in ch[:4])
-                if self.cur and not self.cur["manual"]:
-                    alive = self.cur["proc"].poll() is None
-                    using = alive and await asyncio.to_thread(still_using, self.cur, pids)
-                    miss = 0.0 if using else miss + 2
-                    if miss >= STOP_GRACE or not alive:
+                if self.cur:
+                    c = self.cur
+                    alive = c["proc"].poll() is None
+                    lv = self.levels or {}
+                    quiet = max(lv.get("mic", 0), lv.get("app", 0)) < 0.004
+                    c["quiet_s"] = c.get("quiet_s", 0) + 2 if quiet else 0
+                    if c["exes"]:  # a call app (also when started by hand): stop when it lets go of the microphone
+                        using = alive and await asyncio.to_thread(still_using, c, pids)
+                        miss = 0.0 if using else miss + 2
+                        end = miss >= STOP_GRACE
+                    else:  # started by hand with no call app found: stop after 10 minutes of silence
+                        end = c["quiet_s"] >= 600
+                    if end or not alive or time.time() - c["t"] > 8 * 3600:  # 8 hours: a safety limit
                         miss = 0.0
                         await self.stop()
                 elif (not self.cur and self.detected and self.s.get("calls_auto", True) and not self.busy
@@ -416,8 +569,12 @@ class CallRecorder:
                 self.error = str(e)[:200]
 
     def _spawn(self, folder: Path, d: dict, system: bool):
-        args = [str(HELPER), "--mic", str(folder / "mic.cap"), "--app", str(folder / "app.cap"), "--parent", str(os.getpid())]
-        args += ["--system"] if system or not d.get("pid") else ["--pid", str(d["pid"]), "--rest", str(folder / "rest.cap")]
+        # every microphone and every sound output is recorded as well as the call app's own sound: a Bluetooth
+        # headset's call output is not reachable per app, only from the output itself
+        args = [str(HELPER), "--mics", str(folder / "mic"), "--outs", str(folder / "out"), "--rest", str(folder / "rest.cap"),
+                "--parent", str(os.getpid())]
+        if not system and d.get("pid"):
+            args += ["--app", str(folder / "app.cap"), "--pid", str(d["pid"])]
         p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         first = p.stdout.readline()
@@ -427,10 +584,17 @@ class CallRecorder:
         return p, first
 
     async def start(self, d: dict | None = None, manual: bool = False):
-        if self.cur or not HELPER.exists():
+        if self.cur or self._starting or not HELPER.exists():  # one recording per call, never two
             if not HELPER.exists():
                 self.error = "Call capture helper is missing. Run scripts\\setup.ps1 again."
             return
+        self._starting = True
+        try:
+            await self._start(d, manual)
+        finally:
+            self._starting = False
+
+    async def _start(self, d: dict | None, manual: bool):
         d = d or {"id": "manual", "label": "Laptop sound", "pid": None, "mode": "system", "exes": []}
         started = datetime.now()
         rid, folder = new_recording_dir("call-" + d["id"], started)

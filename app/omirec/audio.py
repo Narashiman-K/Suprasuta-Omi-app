@@ -154,8 +154,8 @@ def prepare(rec_dir: Path, s: dict) -> dict:
     elif (rec_dir / "original.flac").exists():  # a lossless call: make that track now, for this step only
         ogg = rec_dir / "mix.tmp.wav"
         m = json.loads((rec_dir / "meta.json").read_text(encoding="utf-8"))
-        write_call_mix(rec_dir / "original.flac", np.load(rec_dir / "channels.npy"), ogg,
-                       (float(m.get("gain_you", 1.0)), float(m.get("gain_others", 1.0))))
+        g = (1.0, 1.0) if m.get("levels_note") else (float(m.get("gain_you", 1.0)), float(m.get("gain_others", 1.0)))
+        write_call_mix(rec_dir / "original.flac", np.load(rec_dir / "channels.npy"), ogg, g)  # newer calls are already level-corrected
     try:
         return _prepare(rec_dir, ogg, s)
     finally:

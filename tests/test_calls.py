@@ -92,17 +92,19 @@ def test_level_correction_raises_quiet_speech_without_clipping():
     sr = 48000
     quiet = (np.sin(np.arange(sr * 4) / 7) * 150).astype(np.int16)     # about -46 dBFS
     g = calls._gain(quiet)
-    assert 10 <= g <= 20
+    assert 20 <= g <= 30
     loud = (np.sin(np.arange(sr * 4) / 7) * 30000).astype(np.int16)
     assert calls._gain(loud) == 1.0
-    spiky = quiet.copy(); spiky[1000] = 20000                          # one loud click limits the gain
-    assert calls._gain(spiky) <= 0.9 * 32768 / 20000 + 0.01
+    spiky = quiet.copy(); spiky[1000] = 20000                          # one loud click no longer keeps it quiet
+    assert calls._gain(spiky) >= 20
+    y = calls._limit(np.array([0.5, 0.95, 3.0, -3.0], dtype=np.float32))  # the soft limiter keeps it under full scale
+    assert y[0] == 0.5 and 0.8 < y[1] < 1.0 and y[2] <= 1.0 and y[3] >= -1.0
 
 
 def test_backup_track_used_when_app_track_is_silent(tmp_path, monkeypatch):
     from omirec.archive import write_meta
     monkeypatch.setattr(calls, "verify_playable", lambda p, d: (True, ""))
-    monkeypatch.setattr(calls, "_encode", lambda pcm, ch, out, br: out.write_bytes(b"x"))
+    monkeypatch.setattr(calls, "_encode", lambda pcm, ch, out, br, rate=48000: out.write_bytes(b"x"))
     sr, sec = 48000, 20
     voice = (np.sin(np.arange(sr * sec) / 5) * 3000).astype(np.int16)
     _cap(tmp_path / "mic.cap", [(0, np.zeros(sr * sec, np.int16))])
@@ -113,3 +115,36 @@ def test_backup_track_used_when_app_track_is_silent(tmp_path, monkeypatch):
     assert "silent" in m["capture"]
     ch = np.load(tmp_path / "channels.npy").astype(np.float32)
     assert ch[1].mean() > 0.05 and ch[0].max() == 0
+
+
+def test_far_side_found_on_headset_output_when_app_tracks_are_silent():
+    # 15 Dec 2026: WhatsApp with Bluetooth headphones; only the headset's call output had the other person
+    assert calls._pick_far({"app": 1.2, "rest": 1.2, "out0": 0.0, "out1": 1800.0})[1] == ["out1"]
+    assert calls._pick_far({"app": 900.0, "rest": 950.0, "out1": 960.0})[1] == ["app"]
+    assert calls._pick_far({"app": 0.0, "rest": 900.0, "out1": 950.0})[1] == ["rest"]
+
+
+def test_finalize_uses_best_microphone_and_headset_output(tmp_path, monkeypatch):
+    from omirec.archive import write_meta
+    monkeypatch.setattr(calls, "verify_playable", lambda p, d: (True, ""))
+    monkeypatch.setattr(calls, "_encode", lambda pcm, ch, out, br, rate=48000: out.write_bytes(b"x"))
+    sr, sec = 48000, 20
+    voice = (np.sin(np.arange(sr * sec) / 5) * 3000).astype(np.int16)
+    quiet = (voice // 20).astype(np.int16)
+    _cap(tmp_path / "mic0.cap", [(0, quiet)])          # laptop microphone, far from the mouth
+    _cap(tmp_path / "mic1.cap", [(0, voice)])          # the headset microphone
+    _cap(tmp_path / "app.cap", [(0, np.zeros(sr * sec, np.int16))])
+    _cap(tmp_path / "rest.cap", [(0, np.zeros(sr * sec, np.int16))])
+    _cap(tmp_path / "out0.cap", [(0, voice)], sr=96000)  # the headset output, at another rate
+    write_meta(tmp_path, {"id": "x", "started": "2026-12-15T18:17:05", "source": "call-whatsapp"})
+    m = calls.finalize(tmp_path, {"call_min_s": 5})
+    assert m["mic_track"] == "mic1" and m["far_tracks"] == ["out0"] and "output" in m["capture"]
+    assert not list(tmp_path.glob("*.cap")) and not (tmp_path / "_work").exists()
+
+
+def test_trim_keeps_the_call_and_moves_the_rest_aside(tmp_path):
+    one = np.ones(480, np.int16)
+    _cap(tmp_path / "mic0.cap", [(i * 10_000_000, one) for i in range(10)])   # one block per second
+    calls.trim(tmp_path, 4.5)
+    assert len(calls.read_cap(tmp_path / "mic0.cap")[0]) == 5
+    assert len(calls.read_cap(tmp_path / "_untrimmed" / "mic0.cap")[0]) == 10

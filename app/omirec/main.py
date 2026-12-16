@@ -211,6 +211,8 @@ def build_api(app: App) -> FastAPI:
 
     @api.post("/api/calls/start")
     async def call_start():
+        if app.calls.cur:  # already recording this call: nothing to do
+            return app.calls.status()
         await app.calls.start(app.calls.detected, manual=True)
         if not app.calls.cur:
             raise HTTPException(400, app.calls.error or "Could not start")
